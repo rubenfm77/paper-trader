@@ -294,6 +294,321 @@ _CRYPTO = _pairs(
     "THETA-USD:Theta; RUNE-USD:THORChain; KAS-USD:Kaspa; GALA-USD:Gala; ENS-USD:ENS; "
     "QNT-USD:Quant; WLD-USD:Worldcoin; FTM-USD:Fantom; RNDR-USD:Render"
 )
+_CRYPTO += _pairs(
+    "FET-USD:Fetch.ai; AR-USD:Arweave; FLOW-USD:Flow; CHZ-USD:Chiliz; ENJ-USD:Enjin; "
+    "BAT-USD:Basic Attention; 1INCH-USD:1inch; YFI-USD:yearn.finance; ZEC-USD:Zcash; "
+    "DASH-USD:Dash; IOTA-USD:IOTA; NEO-USD:NEO; QTUM-USD:Qtum; KSM-USD:Kusama; ZIL-USD:Zilliqa; "
+    "ONE-USD:Harmony; CELO-USD:Celo; ROSE-USD:Oasis; MINA-USD:Mina; BLUR-USD:Blur; GMX-USD:GMX; "
+    "DYDX-USD:dYdX; ONDO-USD:Ondo; ENA-USD:Ethena; ETHFI-USD:ether.fi; JTO-USD:Jito; "
+    "PENDLE-USD:Pendle; ORDI-USD:ORDI; BOME-USD:Book of Meme; POPCAT-USD:Popcat; TURBO-USD:Turbo; "
+    "GOAT-USD:Goatseus Maximus; PNUT-USD:Peanut; VIRTUAL-USD:Virtuals; TRUMP-USD:Official Trump; "
+    "FARTCOIN-USD:Fartcoin; HYPE-USD:Hyperliquid; BERA-USD:Berachain; IP-USD:Story; KAITO-USD:Kaito; "
+    "MOVE-USD:Movement; EIGEN-USD:EigenLayer; ZRO-USD:LayerZero; ZK-USD:zkSync; STRK-USD:Starknet; "
+    "MANTA-USD:Manta; DYM-USD:Dymension; OM-USD:MANTRA; AERO-USD:Aerodrome; MORPHO-USD:Morpho; "
+    "SPX-USD:SPX6900; STORJ-USD:Storj; ANKR-USD:Ankr; SKL-USD:SKALE; AUDIO-USD:Audius; "
+    "RSR-USD:Reserve Rights; SUSHI-USD:SushiSwap; LRC-USD:Loopring; BAL-USD:Balancer; KAVA-USD:Kava; "
+    "BAND-USD:Band; OCEAN-USD:Ocean; API3-USD:API3; MAGIC-USD:Magic; ID-USD:SPACE ID; "
+    "ARKM-USD:Arkham; WOO-USD:WOO; CFX-USD:Conflux; KLAY-USD:Klaytn; XEC-USD:eCash; "
+    "KCS-USD:KuCoin; OKB-USD:OKB; CRO-USD:Cronos; LEO-USD:UNUS SED LEO; GT-USD:GateToken; "
+    "BGB-USD:Bitget; TAO-USD:Bittensor; RENDER-USD:Render; JASMY-USD:Jasmy; IOTX-USD:IoTeX; "
+    "RVN-USD:Ravencoin; SC-USD:Siacoin; DCR-USD:Decred; HNT-USD:Helium; LPT-USD:Livepeer; "
+    "MASK-USD:Mask; CELR-USD:Celer; CTSI-USD:Cartesi; GLMR-USD:Moonbeam; ASTR-USD:Astar; "
+    "UMA-USD:UMA; RLC-USD:iExec; OMG-USD:OMG; ZRX-USD:0x; WAVES-USD:Waves; XEM-USD:NEM; "
+    "KNC-USD:Kyber; ZEN-USD:Horizen; ICX-USD:ICON; ONT-USD:Ontology; IOST-USD:IOST; "
+    "DGB-USD:DigiByte; ARDR-USD:Ardor; STEEM-USD:Steem; HIVE-USD:Hive; CKB-USD:Nervos; "
+    "FLUX-USD:Flux; ERG-USD:Ergo; XRD-USD:Radix; WAN-USD:Wanchain; DENT-USD:Dent; "
+    "MOVR-USD:Moonriver; ACA-USD:Acala; KAR-USD:Karura; KILT-USD:KILT; XTZ-USD:Tezos; "
+    "EOS-USD:EOS; NEO-USD:NEO; IOTA-USD:IOTA; GLM-USD:Golem; ROSE-USD:Oasis; "
+    "ZIL-USD:Zilliqa; ONE-USD:Harmony; CELO-USD:Celo; MINA-USD:Mina; KAVA-USD:Kava"
+)
+
+_GLOBAL_STOCKS = _pairs(
+    # UK (.L)
+    "SHEL.L:Shell; AZN.L:AstraZeneca; HSBA.L:HSBC; ULVR.L:Unilever; BP.L:BP; GSK.L:GSK; "
+    "RIO.L:Rio Tinto; BHP.L:BHP; LSEG.L:LSEG; REL.L:RELX; DGE.L:Diageo; BATS.L:BAT; "
+    "VOD.L:Vodafone; BT-A.L:BT; TSCO.L:Tesco; SBRY.L:Sainsbury's; MKS.L:Marks & Spencer; "
+    "JD.L:JD Sports; IHG.L:IHG; RR.L:Rolls-Royce; BA.L:BAE Systems; LLOY.L:Lloyds; BARC.L:Barclays; "
+    "NWG.L:NatWest; PRU.L:Prudential; AV.L:Aviva; LGEN.L:Legal & General; NGG.L:National Grid; "
+    "SSE.L:SSE; IMB.L:Imperial Brands; AAL.L:Anglo American; ANTO.L:Antofagasta; GLEN.L:Glencore; "
+    "CRH.L:CRH; EXPN.L:Experian; ITRK.L:Intertek; WPP.L:WPP; SGE.L:Sage; HLMA.L:Halma; "
+    "RTO.L:Rentokil; SMIN.L:Smiths Group; DCC.L:DCC; ABF.L:Associated British Foods; FERG.L:Ferguson; "
+    "NXT.L:Next; KGF.L:Kingfisher; BNZL.L:Bunzl; TW.L:Taylor Wimpey; MRO.L:Melrose; CNA.L:Centrica; HLN.L:Haleon; "
+    # Germany (.DE)
+    "SAP.DE:SAP; SIE.DE:Siemens; ALV.DE:Allianz; DTE.DE:Deutsche Telekom; MUV2.DE:Munich Re; "
+    "BMW.DE:BMW; MBG.DE:Mercedes-Benz; VOW3.DE:Volkswagen; BAS.DE:BASF; BAYN.DE:Bayer; AIR.DE:Airbus; "
+    "RHM.DE:Rheinmetall; IFX.DE:Infineon; ADS.DE:Adidas; DBK.DE:Deutsche Bank; CBK.DE:Commerzbank; "
+    "HEN3.DE:Henkel; FRE.DE:Fresenius; EON.DE:E.ON; RWE.DE:RWE; MRK.DE:Merck KGaA; BEI.DE:Beiersdorf; "
+    "QIA.DE:Qiagen; DHL.DE:DHL Group; ENR.DE:Siemens Energy; SHL.DE:Siemens Healthineers; "
+    "SY1.DE:Symrise; VNA.DE:Vonovia; HEI.DE:Heidelberg Materials; MTX.DE:MTU Aero Engines; "
+    # France (.PA)
+    "MC.PA:LVMH; TTE.PA:TotalEnergies; SAN.PA:Sanofi; OR.PA:L'Oreal; RMS.PA:Hermes; AIR.PA:Airbus; "
+    "SAF.PA:Safran; BNP.PA:BNP Paribas; CS.PA:AXA; SU.PA:Schneider Electric; AI.PA:Air Liquide; "
+    "EL.PA:EssilorLuxottica; BN.PA:Danone; DG.PA:Vinci; RI.PA:Pernod Ricard; CAP.PA:Capgemini; "
+    "KER.PA:Kering; ORA.PA:Orange; ENGI.PA:Engie; VIE.PA:Veolia; ACA.PA:Credit Agricole; "
+    "GLE.PA:Societe Generale; EN.PA:Bouygues; SGO.PA:Saint-Gobain; ML.PA:Michelin; HO.PA:Thales; "
+    "ERF.PA:Eurofins; STLAP.PA:Stellantis; "
+    # Netherlands / Belgium / Iberia / Italy
+    "ASML.AS:ASML; ADYEN.AS:Adyen; INGA.AS:ING; HEIA.AS:Heineken; AD.AS:Ahold Delhaize; PHIA.AS:Philips; "
+    "WKL.AS:Wolters Kluwer; KPN.AS:KPN; RAND.AS:Randstad; ASM.AS:ASM International; BESI.AS:BESI; "
+    "ABI.BR:AB InBev; KBC.BR:KBC; UCB.BR:UCB; ARGX.BR:Argenx; SOLB.BR:Solvay; PROX.BR:Proximus; "
+    "SAN.MC:Santander; BBVA.MC:BBVA; IBE.MC:Iberdrola; ITX.MC:Inditex; TEF.MC:Telefonica; REP.MC:Repsol; "
+    "AENA.MC:Aena; FER.MC:Ferrovial; ACS.MC:ACS; CABK.MC:CaixaBank; AMS.MC:Amadeus; GRF.MC:Grifols; "
+    "IND.MC:Indra; IAG.MC:IAG; ENG.MC:Enagas; NTGY.MC:Naturgy; EDP.LS:EDP; GALP.LS:Galp; JMT.LS:Jeronimo Martins; "
+    "ENEL.MI:Enel; ENI.MI:Eni; ISP.MI:Intesa Sanpaolo; UCG.MI:UniCredit; RACE.MI:Ferrari; STLAM.MI:Stellantis; "
+    "G.MI:Assicurazioni Generali; MONC.MI:Moncler; SRG.MI:Snam; TRN.MI:Terna; PRY.MI:Prysmian; MB.MI:Mediobanca; "
+    # Switzerland / Nordics / Austria / Poland / Greece
+    "NESN.SW:Nestle; ROG.SW:Roche; NOVN.SW:Novartis; UBSG.SW:UBS; ZURN.SW:Zurich Insurance; ABBN.SW:ABB; "
+    "HOLN.SW:Holcim; CFR.SW:Richemont; SIKA.SW:Sika; GIVN.SW:Givaudan; LONN.SW:Lonza; SCMN.SW:Swisscom; "
+    "SREN.SW:Swiss Re; SLHN.SW:Swiss Life; GEBN.SW:Geberit; LOGN.SW:Logitech; BUCN.SW:BCV; "
+    "VOLV-B.ST:Volvo; ATCO-A.ST:Atlas Copco; INVE-B.ST:Investor AB; ERIC-B.ST:Ericsson; SAND.ST:Sandvik; "
+    "HM-B.ST:H&M; ESSITY-B.ST:Essity; EVO.ST:Evolution AB; HEXA-B.ST:Hexagon; SKF-B.ST:SKF; ASSA-B.ST:ASSA ABLOY; "
+    "TELIA.ST:Telia; SCA-B.ST:SCA; ALFA.ST:Alfa Laval; ATLAC.ST:Atlas Copco; SWED-A.ST:Swedbank; SEB-A.ST:SEB; "
+    "EQNR.OL:Equinor; DNB.OL:DNB; AKRBP.OL:Aker BP; NHY.OL:Norsk Hydro; YAR.OL:Yara; ORK.OL:Orkla; MOWI.OL:Mowi; "
+    "TEL.OL:Telenor; SALM.OL:SalMar; SUBC.OL:Subsea 7; NOVO-B.CO:Novo Nordisk; MAERSK-B.CO:Maersk; ORSTED.CO:Orsted; "
+    "DSV.CO:DSV; DANSKE.CO:Danske Bank; VWS.CO:Vestas; GEN.CO:Genmab; TRYG.CO:Tryg; CARL-B.CO:Carlsberg; "
+    "NOKIA.HE:Nokia; SAMPO.HE:Sampo; KONE.HE:Kone; UPM.HE:UPM; STERV.HE:Stora Enso; FORTUM.HE:Fortum; WRT1V.HE:Wartsila; "
+    "OMV.VI:OMV; VOE.VI:Voestalpine; EBS.VI:Erste Group; RBI.VI:Raiffeisen; ANDR.VI:Andritz; VER.VI:Verbund; "
+    "PKO.WA:PKO Bank Polski; PZU.WA:PZU; PEKAO.WA:Pekao; KGH.WA:KGHM; LPP.WA:LPP; CDR.WA:CD Projekt; "
+    "OTE.AT:OTE; ALPHA.AT:Alpha Bank; EUROB.AT:Eurobank; PPC.AT:PPC; OPAP.AT:OPAP; MOH.AT:Motor Oil"
+)
+_GLOBAL_STOCKS += _pairs(
+    # Japan (.T)
+    "7203.T:Toyota; 6758.T:Sony; 9984.T:SoftBank; 8306.T:Mitsubishi UFJ; 8316.T:Sumitomo Mitsui; "
+    "8411.T:Mizuho; 6861.T:Keyence; 8035.T:Tokyo Electron; 7974.T:Nintendo; 6098.T:Recruit; "
+    "9432.T:NTT; 9433.T:KDDI; 6501.T:Hitachi; 6503.T:Mitsubishi Electric; 7011.T:Mitsubishi Heavy; "
+    "7267.T:Honda; 7201.T:Nissan; 6902.T:Denso; 6954.T:Fanuc; 7741.T:Hoya; 4063.T:Shin-Etsu; "
+    "4519.T:Chugai; 4568.T:Daiichi Sankyo; 4502.T:Takeda; 4503.T:Astellas; 4661.T:OLC; "
+    "9020.T:JR East; 9022.T:JR Central; 9101.T:NYK; 9104.T:Mitsui OSK; 9201.T:JAL; 9202.T:ANA; "
+    "6273.T:SMC; 6367.T:Daikin; 6594.T:Nidec; 6981.T:Murata; 6752.T:Panasonic; 6702.T:Fujitsu; "
+    "7751.T:Canon; 4901.T:Fujifilm; 3407.T:Asahi Kasei; 3402.T:Toray; 5401.T:Nippon Steel; "
+    "5411.T:JFE; 5713.T:Sumitomo Metal Mining; 8058.T:Mitsubishi Corp; 8001.T:Itochu; 8002.T:Marubeni; "
+    "8031.T:Mitsui; 8053.T:Sumitomo Corp; 8766.T:Tokio Marine; 8750.T:Dai-ichi Life; 8630.T:Sompo; "
+    "8604.T:Nomura; 8601.T:Daiwa; 8308.T:Resona; 9434.T:SoftBank Corp; 4689.T:LY Corp; 4755.T:Rakuten; "
+    "3659.T:Nexon; 9766.T:Konami; 7832.T:Bandai Namco; 2914.T:Japan Tobacco; 2802.T:Ajinomoto; "
+    "2801.T:Kikkoman; 2503.T:Kirin; 2502.T:Asahi; 3382.T:Seven & i; 8267.T:Aeon; 9983.T:Fast Retailing; "
+    "9843.T:Nitori; 4307.T:Nomura Research; 4684.T:Obic; 4704.T:Trend Micro; 6141.T:DMG Mori; "
+    "6326.T:Kubota; 6301.T:Komatsu; 6305.T:Hitachi Construction; 7013.T:IHI; 6857.T:Advantest; "
+    "6920.T:Lasertec; 7735.T:Screen; 6146.T:Disco; 6723.T:Renesas; 6526.T:Socionext; "
+    # Hong Kong (.HK)
+    "0700.HK:Tencent; 9988.HK:Alibaba; 3690.HK:Meituan; 0941.HK:China Mobile; 0939.HK:CCB; "
+    "1398.HK:ICBC; 3988.HK:BOC; 1288.HK:ABC; 2318.HK:Ping An; 1299.HK:AIA; 0388.HK:HKEX; "
+    "0005.HK:HSBC; 0011.HK:Hang Seng Bank; 0016.HK:Sun Hung Kai; 0001.HK:CK Hutchison; 0002.HK:CLP; "
+    "0003.HK:HK & China Gas; 0006.HK:Power Assets; 0012.HK:Henderson Land; 0017.HK:New World Dev; "
+    "0083.HK:Sino Land; 0101.HK:Hang Lung; 0688.HK:China Overseas; 1109.HK:China Resources Land; "
+    "0960.HK:Longfor; 0883.HK:CNOOC; 0857.HK:PetroChina; 0386.HK:Sinopec; 1088.HK:China Shenhua; "
+    "1810.HK:Xiaomi; 9618.HK:JD.com; 9888.HK:Baidu; 9999.HK:NetEase; 1024.HK:Kuaishou; 2015.HK:Li Auto; "
+    "9866.HK:NIO; 9868.HK:XPeng; 1211.HK:BYD; 2333.HK:Great Wall Motor; 0175.HK:Geely; "
+    "0291.HK:China Resources Beer; 0322.HK:Tingyi; 2319.HK:Mengniu; 1929.HK:Chow Tai Fook; "
+    "6862.HK:Haidilao; 2020.HK:Anta; 2331.HK:Li Ning; 1876.HK:Budweiser APAC; 6690.HK:Haier Smart Home; "
+    "2382.HK:Sunny Optical; 1347.HK:Hua Hong Semi; 0981.HK:SMIC; 0992.HK:Lenovo; 0268.HK:Kingdee; "
+    "6618.HK:JD Health; 0241.HK:Alibaba Health; 1093.HK:CSPC Pharma; 1177.HK:Sino Biopharm; "
+    "2269.HK:WuXi Bio; 2359.HK:WuXi AppTec; 6160.HK:BeiGene; 1801.HK:Innovent; 3328.HK:BoCom; "
+    "3968.HK:CMB; 2328.HK:PICC; 2601.HK:CPIC; 2628.HK:China Life; "
+    # China A-shares (.SS / .SZ)
+    "600519.SS:Kweichow Moutai; 601318.SS:Ping An; 600036.SS:CMB; 601398.SS:ICBC; 601288.SS:ABC; "
+    "601939.SS:CCB; 601988.SS:BOC; 600030.SS:CITIC Securities; 601166.SS:Industrial Bank; "
+    "600000.SS:SPDB; 601328.SS:BoCom; 600887.SS:Yili; 600276.SS:Hengrui; 603259.SS:WuXi AppTec; "
+    "300760.SZ:Mindray; 300750.SZ:CATL; 002594.SZ:BYD; 000333.SZ:Midea; 000651.SZ:Gree; "
+    "000858.SZ:Wuliangye; 600809.SS:Shanxi Fenjiu; 601888.SS:China Tourism; 600900.SS:Yangtze Power; "
+    "600028.SS:Sinopec; 601857.SS:PetroChina; 601088.SS:China Shenhua; 600019.SS:Baosteel; "
+    "601899.SS:Zijin Mining; 603993.SS:CMOC; 600309.SS:Wanhua Chemical; 600690.SS:Haier; "
+    "601668.SS:CSCEC; 601390.SS:CREC; 601186.SS:CRCC; 601800.SS:CCCC; 000001.SZ:Ping An Bank; "
+    "000002.SZ:Vanke; 002415.SZ:Hikvision; 002475.SZ:Luxshare; 300059.SZ:East Money; "
+    "600104.SS:SAIC; 601633.SS:Great Wall Motor; 600031.SS:Sany Heavy; 601766.SS:CRRC; "
+    "600050.SS:China Unicom; 600941.SS:China Mobile; 601728.SS:China Telecom; 688981.SS:SMIC; "
+    "688111.SS:Kingsoft Office; 688036.SS:Transsion; 603288.SS:Foshan Haitian; 600406.SS:NARI Tech; "
+    "601012.SS:LONGi; 600438.SS:Tongwei; 002460.SZ:Ganfeng Lithium; 002466.SZ:Tianqi Lithium; "
+    "300124.SZ:Inovance; 300015.SZ:Aier Eye; 300274.SZ:Sungrow; 002714.SZ:Muyuan Foods; "
+    "000568.SZ:Luzhou Laojiao; 600585.SS:Conch Cement; 601601.SS:CPIC; 601628.SS:China Life; "
+    "601319.SS:PICC; 600016.SS:Minsheng Bank; 601169.SS:Bank of Beijing; 600346.SS:Hengli Petrochemical; "
+    "600188.SS:Yankuang; 601225.SS:Shaanxi Coal; 000725.SZ:BOE; 002371.SZ:NAURA; 688012.SS:AMEC; "
+    "603501.SS:Will Semi; 688008.SS:Montage; 688256.SS:Cambricon; 002230.SZ:iFlytek; "
+    "300308.SZ:Zhongji Innolight; 300502.SZ:Eoptolink; 000063.SZ:ZTE; 603986.SS:GigaDevice; "
+    "688041.SS:Hygon; 688271.SS:United Imaging"
+)
+_GLOBAL_STOCKS += _pairs(
+    # Taiwan (.TW) / Korea (.KS)
+    "2330.TW:TSMC; 2317.TW:Hon Hai; 2454.TW:MediaTek; 2308.TW:Delta Electronics; 2382.TW:Quanta; "
+    "2303.TW:UMC; 3711.TW:ASE; 2412.TW:Chunghwa Telecom; 2881.TW:Fubon; 2882.TW:Cathay; 2891.TW:CTBC; "
+    "2886.TW:Mega; 2884.TW:E.Sun; 2885.TW:Yuanta; 1301.TW:Formosa Plastics; 1303.TW:Nan Ya Plastics; "
+    "2002.TW:China Steel; 1216.TW:Uni-President; 2603.TW:Evergreen Marine; 2609.TW:Yang Ming; "
+    "3008.TW:LARGAN; 2379.TW:Realtek; 3034.TW:Novatek; 3231.TW:Wistron; 2357.TW:Asus; 2353.TW:Acer; "
+    "2377.TW:Micro-Star; 2395.TW:Advantech; 6669.TW:Wiwynn; 2383.TW:Elite Material; 2409.TW:AUO; "
+    "005930.KS:Samsung Electronics; 000660.KS:SK Hynix; 373220.KS:LG Energy Solution; "
+    "207940.KS:Samsung Biologics; 005380.KS:Hyundai Motor; 000270.KS:Kia; 068270.KS:Celltrion; "
+    "035420.KS:NAVER; 035720.KS:Kakao; 051910.KS:LG Chem; 006400.KS:Samsung SDI; 005490.KS:POSCO Holdings; "
+    "105560.KS:KB Financial; 055550.KS:Shinhan; 086790.KS:Hana; 316140.KS:Woori; 032830.KS:Samsung Life; "
+    "015760.KS:KEPCO; 033780.KS:KT&G; 017670.KS:SK Telecom; 030200.KS:KT; 032640.KS:LG Uplus; "
+    "009150.KS:Samsung Electro-Mechanics; 018260.KS:Samsung SDS; 010130.KS:Korea Zinc; 011200.KS:HMM; "
+    "034730.KS:SK Inc; 096770.KS:SK Innovation; 010950.KS:S-Oil; 051900.KS:LG H&H; 090430.KS:Amorepacific; "
+    "097950.KS:CJ CheilJedang; 271560.KS:Orion; 004370.KS:Nongshim; 302440.KS:SK Bioscience; "
+    "028260.KS:Samsung C&T; 012330.KS:Hyundai Mobis; 011070.KS:LG Innotek; 066570.KS:LG Electronics; "
+    "003550.KS:LG Corp; 003670.KS:POSCO Future M; 247540.KS:Ecopro BM; 086520.KS:Ecopro; "
+    "402340.KS:SK Square; 352820.KS:HYBE; 259960.KS:Krafton; 036570.KS:NCSoft; 251270.KS:Netmarble; "
+    "263750.KS:Pearl Abyss; 240810.KS:Wonik IPS; 403870.KS:HPSP; 042700.KS:Hanmi Semiconductor; "
+    "000990.KS:DB HiTek; "
+    # India (.NS / .BO)
+    "RELIANCE.NS:Reliance Industries; TCS.NS:TCS; HDFCBANK.NS:HDFC Bank; ICICIBANK.NS:ICICI Bank; "
+    "INFY.NS:Infosys; BHARTIARTL.NS:Bharti Airtel; SBIN.NS:State Bank of India; ITC.NS:ITC; "
+    "LT.NS:Larsen & Toubro; HINDUNILVR.NS:Hindustan Unilever; AXISBANK.NS:Axis Bank; "
+    "KOTAKBANK.NS:Kotak Mahindra; BAJFINANCE.NS:Bajaj Finance; MARUTI.NS:Maruti Suzuki; "
+    "SUNPHARMA.NS:Sun Pharma; HCLTECH.NS:HCL Technologies; TITAN.NS:Titan; ULTRACEMCO.NS:UltraTech; "
+    "ASIANPAINT.NS:Asian Paints; NESTLEIND.NS:Nestle India; WIPRO.NS:Wipro; TECHM.NS:Tech Mahindra; "
+    "POWERGRID.NS:Power Grid; NTPC.NS:NTPC; ONGC.NS:ONGC; COALINDIA.NS:Coal India; ADANIENT.NS:Adani Ent; "
+    "ADANIPORTS.NS:Adani Ports; TATAMOTORS.NS:Tata Motors; TATASTEEL.NS:Tata Steel; JSWSTEEL.NS:JSW Steel; "
+    "HINDALCO.NS:Hindalco; M&M.NS:Mahindra & Mahindra; BAJAJ-AUTO.NS:Bajaj Auto; EICHERMOT.NS:Eicher; "
+    "HEROMOTOCO.NS:Hero MotoCorp; DRREDDY.NS:Dr Reddy's; CIPLA.NS:Cipla; DIVISLAB.NS:Divis Labs; "
+    "APOLLOHOSP.NS:Apollo Hospitals; MAXHEALTH.NS:Max Healthcare; BAJAJFINSV.NS:Bajaj Finserv; "
+    "SBILIFE.NS:SBI Life; HDFCLIFE.NS:HDFC Life; GRASIM.NS:Grasim; BRITANNIA.NS:Britannia; "
+    "DMART.NS:Avenue Supermarts; TRENT.NS:Trent; DLF.NS:DLF; GODREJCP.NS:Godrej Consumer; DABUR.NS:Dabur; "
+    "MARICO.NS:Marico; COLPAL.NS:Colgate-Palmolive India; PIDILITIND.NS:Pidilite; HAVELLS.NS:Havells; "
+    "SIEMENS.NS:Siemens India; ABB.NS:ABB India; BEL.NS:Bharat Electronics; HAL.NS:Hindustan Aeronautics; "
+    "BHEL.NS:BHEL; IOC.NS:IOC; BPCL.NS:BPCL; HPCL.NS:HPCL; GAIL.NS:GAIL; VEDL.NS:Vedanta; SAIL.NS:SAIL; "
+    "NMDC.NS:NMDC; TATAPOWER.NS:Tata Power; ADANIGREEN.NS:Adani Green; ADANIPOWER.NS:Adani Power; "
+    "TATACONSUM.NS:Tata Consumer; INDUSINDBK.NS:IndusInd Bank; PNB.NS:PNB; CANBK.NS:Canara Bank; "
+    "BANKBARODA.NS:Bank of Baroda; IDFCFIRSTB.NS:IDFC First Bank; FEDERALBNK.NS:Federal Bank; "
+    "AUBANK.NS:AU Small Finance; CHOLAFIN.NS:Cholamandalam; SHRIRAMFIN.NS:Shriram Finance; "
+    "LICHSGFIN.NS:LIC Housing Finance; RECLTD.NS:REC; PFC.NS:PFC; IRFC.NS:IRFC; RVNL.NS:RVNL; "
+    "IRCTC.NS:IRCTC; CONCOR.NS:CONCOR; INDIGO.NS:IndiGo; JUBLFOOD.NS:Jubilant FoodWorks; NAUKRI.NS:Info Edge; "
+    "ZYDUSLIFE.NS:Zydus Lifesciences; LUPIN.NS:Lupin; AUROPHARMA.NS:Aurobindo Pharma; ALKEM.NS:Alkem; "
+    "TORNTPHARM.NS:Torrent Pharma; GLENMARK.NS:Glenmark; BIOCON.NS:Biocon; MANKIND.NS:Mankind Pharma; "
+    "MOTHERSON.NS:Samvardhana Motherson; BOSCHLTD.NS:Bosch; BALKRISIND.NS:Balkrishna Industries; MRF.NS:MRF; "
+    "APOLLOTYRE.NS:Apollo Tyres; EXIDEIND.NS:Exide; POLYCAB.NS:Polycab; KEI.NS:KEI Industries; "
+    "CUMMINSIND.NS:Cummins India; THERMAX.NS:Thermax; SUZLON.NS:Suzlon; INOXWIND.NS:Inox Wind; "
+    "ETERNAL.NS:Eternal (Zomato); PAYTM.NS:One97 Communications; SWIGGY.NS:Swiggy"
+)
+_GLOBAL_STOCKS += _pairs(
+    # Canada (.TO)
+    "RY.TO:Royal Bank; TD.TO:TD Bank; BNS.TO:Scotiabank; BMO.TO:BMO; CM.TO:CIBC; ENB.TO:Enbridge; "
+    "TRP.TO:TC Energy; CNQ.TO:Canadian Natural; SU.TO:Suncor; IMO.TO:Imperial Oil; CVE.TO:Cenovus; "
+    "PPL.TO:Pembina; TOU.TO:Tourmaline; FTS.TO:Fortis; EMA.TO:Emera; H.TO:Hydro One; BIP-UN.TO:BIP; "
+    "BEP-UN.TO:BEP; BCE.TO:BCE; T.TO:TELUS; RCI-B.TO:Rogers; QSR.TO:Restaurant Brands; CNR.TO:CN Rail; "
+    "CP.TO:CPKC; WCN.TO:Waste Connections; GIB-A.TO:CGI; CSU.TO:Constellation Software; OTEX.TO:OpenText; "
+    "SHOP.TO:Shopify; DOL.TO:Dollarama; L.TO:Loblaw; MRU.TO:Metro; EMP-A.TO:Empire; SAP.TO:Saputo; "
+    "WN.TO:George Weston; ATD.TO:Alimentation Couche-Tard; TRI.TO:Thomson Reuters; MFC.TO:Manulife; "
+    "SLF.TO:Sun Life; IFC.TO:Intact Financial; FFH.TO:Fairfax; GWO.TO:Great-West Lifeco; POW.TO:Power Corp; "
+    "NA.TO:National Bank; BAM.TO:Brookfield AM; BN.TO:Brookfield Corp; ABX.TO:Barrick Gold; AEM.TO:Agnico Eagle; "
+    "K.TO:Kinross; WPM.TO:Wheaton Precious; FNV.TO:Franco-Nevada; NTR.TO:Nutrien; CCO.TO:Cameco; "
+    "U-UN.TO:Sprott Uranium; ERO.TO:Ero Copper; IVN.TO:Ivanhoe Mines; TECK-B.TO:Teck Resources; "
+    "FM.TO:First Quantum; LUN.TO:Lundin Mining; HBM.TO:Hudbay; AC.TO:Air Canada; CAR-UN.TO:Canadian Apartments; "
+    "REI-UN.TO:RioCan REIT; IIP-UN.TO:InterRent REIT; DIR-UN.TO:Dream Industrial; CHP-UN.TO:Choice Properties; "
+    "GRT-UN.TO:Granite REIT; SRU-UN.TO:SmartCentres; "
+    # Australia (.AX) / NZ (.NZ)
+    "BHP.AX:BHP; RIO.AX:Rio Tinto; FMG.AX:Fortescue; CBA.AX:Commonwealth Bank; WBC.AX:Westpac; "
+    "ANZ.AX:ANZ; NAB.AX:NAB; MQG.AX:Macquarie; WES.AX:Wesfarmers; WOW.AX:Woolworths; COL.AX:Coles; "
+    "TLS.AX:Telstra; TPG.AX:TPG Telecom; ORG.AX:Origin Energy; STO.AX:Santos; WDS.AX:Woodside; "
+    "AMC.AX:Amcor; QBE.AX:QBE; IAG.AX:IAG; SUN.AX:Suncorp; CSL.AX:CSL; COH.AX:Cochlear; RMD.AX:ResMed; "
+    "SHL.AX:Sonic Healthcare; RHC.AX:Ramsay Health; MPL.AX:Medibank; ALL.AX:Aristocrat; TCL.AX:Transurban; "
+    "SCG.AX:SCA Property; GMG.AX:Goodman Group; DXS.AX:Dexus; GPT.AX:GPT Group; VCX.AX:Vicinity Centres; "
+    "SGP.AX:Stockland; MGR.AX:Mirvac; BXB.AX:Brambles; JHX.AX:James Hardie; BLD.AX:Boral; ABC.AX:Adbri; "
+    "MIN.AX:Mineral Resources; S32.AX:South32; IGO.AX:IGO; PLS.AX:Pilbara Minerals; AKE.AX:Arcadium Lithium; "
+    "WTC.AX:WiseTech; XRO.AX:Xero; REA.AX:REA Group; CAR.AX:Carsales; SEK.AX:SEEK; CPU.AX:Computershare; "
+    "NXT.AX:NextDC; AMP.AX:AMP; BEN.AX:Bendigo Bank; BOQ.AX:Bank of Queensland; "
+    "PME.AX:Pro Medicus; ALU.AX:Altium; ZIP.AX:Zip Co; TLX.AX:Telix Pharma; DRO.AX:DroneShield; "
+    "EOS.AX:Electro Optic Systems; CAT.AX:Catapult; FPH.NZ:Fisher & Paykel; AIR.NZ:Air New Zealand; "
+    "FBU.NZ:Fletcher Building; MEL.NZ:Meridian Energy; CEN.NZ:Contact Energy; GNE.NZ:Genesis Energy; "
+    "SPK.NZ:Spark NZ; VCT.NZ:Vector; SKC.NZ:SkyCity; RYM.NZ:Ryman Healthcare; SUM.NZ:Summerset; "
+    "ARG.NZ:Argosy Property; PCT.NZ:Precinct Properties; GMT.NZ:Goodman Property; KPG.NZ:Kiwi Property; "
+    "IFT.NZ:Infratil; MFT.NZ:Mainfreight; WHS.NZ:The Warehouse; NZX.NZ:NZX; "
+    # Brazil (.SA) / Mexico (.MX) / South Africa (.JO)
+    "PETR4.SA:Petrobras; PETR3.SA:Petrobras Ord; VALE3.SA:Vale; ITUB4.SA:Itau Unibanco; BBDC4.SA:Bradesco; "
+    "BBAS3.SA:Banco do Brasil; B3SA3.SA:B3; ABEV3.SA:Ambev; WEGE3.SA:WEG; SUZB3.SA:Suzano; RENT3.SA:Localiza; "
+    "LREN3.SA:Lojas Renner; MGLU3.SA:Magazine Luiza; VIVT3.SA:Telefonica Brasil; RADL3.SA:Raia Drogasil; "
+    "RDOR3.SA:Rede D'Or; HAPV3.SA:Hapvida; BPAC11.SA:BTG Pactual; SANB11.SA:Santander Brasil; "
+    "ITSA4.SA:Itausa; EQTL3.SA:Equatorial; ELET3.SA:Eletrobras; CMIG4.SA:Cemig; CPLE6.SA:Copel; "
+    "EGIE3.SA:Engie Brasil; SBSP3.SA:Sabesp; CSAN3.SA:Cosan; UGPA3.SA:Ultrapar; PRIO3.SA:PRIO; "
+    "CPFE3.SA:CPFL Energia; TAEE11.SA:Taesa; TOTS3.SA:Totvs; NTCO3.SA:Natura; EMBR3.SA:Embraer; "
+    "BRFS3.SA:BRF; JBSS3.SA:JBS; MRFG3.SA:Marfrig; CRFB3.SA:Carrefour Brasil; ASAI3.SA:Assai; "
+    "KLBN11.SA:Klabin; BRKM5.SA:Braskem; GOAU4.SA:Gerdau Metalurgica; GGBR4.SA:Gerdau; CSNA3.SA:CSN; "
+    "USIM5.SA:Usiminas; "
+    "AMXB.MX:America Movil; BIMBOA.MX:Grupo Bimbo; CEMEXCPO.MX:Cemex; FEMSAUBD.MX:FEMSA; WALMEX.MX:Walmart Mexico; "
+    "GFNORTEO.MX:Banorte; GMEXICOB.MX:Grupo Mexico; KOFUBL.MX:Coca-Cola FEMSA; TLEVICPO.MX:Televisa; "
+    "ASURB.MX:ASUR; OMAB.MX:OMA; GAPB.MX:GAP; ORBIA.MX:Orbia; ALFAA.MX:Alfa; ALSEA.MX:Alsea; "
+    "GRUMAB.MX:Gruma; CUERVO.MX:Becle; KIMBERA.MX:Kimberly-Clark Mexico; PEOLES.MX:Penoles; "
+    "NPN.JO:Naspers; PRX.JO:Prosus; AGL.JO:Anglo American; ANG.JO:AngloGold Ashanti; GLD.JO:Gold Fields; "
+    "HAR.JO:Harmony Gold; SSW.JO:Sibanye-Stillwater; IMP.JO:Impala Platinum; AMS.JO:Anglo Platinum; "
+    "SOL.JO:Sasol; FSR.JO:FirstRand; SBK.JO:Standard Bank; ABSA.JO:Absa; NED.JO:Nedbank; CPI.JO:Capitec; "
+    "MTN.JO:MTN; VOD.JO:Vodacom; TKG.JO:Telkom SA; DSY.JO:Discovery; SLM.JO:Sanlam; OMU.JO:Old Mutual; "
+    "BID.JO:Bid Corp; SHP.JO:Shoprite; WHL.JO:Woolworths SA; CLS.JO:Clicks; PIK.JO:Pick n Pay; "
+    "APN.JO:Aspen; ARI.JO:African Rainbow; S32.JO:South32; KIO.JO:Kumba; EXX.JO:Exxaro; GRT.JO:Growthpoint; "
+    "TFG.JO:Foschini; TRU.JO:Truworths; PPC.JO:PPC"
+)
+_GLOBAL_STOCKS += _pairs(
+    # Singapore (.SI) / Indonesia (.JK) / Malaysia (.KL) / Thailand (.BK) / Philippines (.PS)
+    "D05.SI:DBS; O39.SI:OCBC; U11.SI:UOB; Z74.SI:Singtel; C38U.SI:CapitaLand Integrated; "
+    "A17U.SI:CapitaLand Ascendas; C09.SI:City Developments; S63.SI:ST Engineering; S68.SI:SGX; "
+    "Y92.SI:Thai Beverage; G13.SI:Genting Singapore; V03.SI:Venture; F34.SI:Wilmar; C6L.SI:SIA; "
+    "S58.SI:SATS; BN4.SI:Keppel; U96.SI:Sembcorp; BS6.SI:Yangzijiang; C31.SI:CapitaLand Investment; "
+    "AJBU.SI:Keppel DC REIT; N2IU.SI:Mapletree Pan Asia; M44U.SI:Mapletree Logistics; ME8U.SI:Mapletree Industrial; "
+    "T82U.SI:Suntec REIT; C61U.SI:CapitaLand Ascott; K71U.SI:Keppel REIT; "
+    "BBCA.JK:Bank Central Asia; BBRI.JK:Bank Rakyat; BMRI.JK:Bank Mandiri; BBNI.JK:Bank Negara Indonesia; "
+    "TLKM.JK:Telkom Indonesia; ASII.JK:Astra International; UNVR.JK:Unilever Indonesia; ICBP.JK:Indofood CBP; "
+    "INDF.JK:Indofood; HMSP.JK:HM Sampoerna; GGRM.JK:Gudang Garam; KLBF.JK:Kalbe Farma; BYAN.JK:Bayan Resources; "
+    "ADRO.JK:Alamtri Resources; PTBA.JK:Bukit Asam; ITMG.JK:Indo Tambangraya; "
+    "UNTR.JK:United Tractors; AMRT.JK:Alfamart; CPIN.JK:Charoen Pokphand; SMGR.JK:Semen Indonesia; "
+    "INTP.JK:Indocement; BRPT.JK:Barito Pacific; TPIA.JK:Chandra Asri; BREN.JK:Barito Renewables; "
+    "PGAS.JK:Perusahaan Gas; MEDC.JK:Medco Energi; ANTM.JK:Aneka Tambang; INCO.JK:Vale Indonesia; "
+    "MDKA.JK:Merdeka Copper; TOWR.JK:Sarana Menara; MTEL.JK:Dayamitra; EXCL.JK:XL Axiata; ISAT.JK:Indosat; "
+    "SCMA.JK:Surya Citra Media; MNCN.JK:Media Nusantara; "
+    "MAYBANK.KL:Maybank; CIMB.KL:CIMB; PBBANK.KL:Public Bank; RHBANK.KL:RHB; HLBANK.KL:Hong Leong; "
+    "AMBANK.KL:AmBank; TENAGA.KL:Tenaga Nasional; PETDAG.KL:Petronas Dagangan; PETGAS.KL:Petronas Gas; "
+    "PCHEM.KL:Petronas Chemicals; AXIATA.KL:Axiata; MAXIS.KL:Maxis; CDB.KL:CelcomDigi; IOICORP.KL:IOI Corp; "
+    "SIME.KL:Sime Darby; KLK.KL:KL Kepong; GENM.KL:Genting Malaysia; GENTING.KL:Genting; MISC.KL:MISC; "
+    "IHH.KL:IHH Healthcare; TOPGLOV.KL:Top Glove; HARTA.KL:Hartalega; NESTLE.KL:Nestle Malaysia; "
+    "QL.KL:QL Resources; AIRPORT.KL:Malaysia Airports; CAPITALA.KL:Capital A; MRDIY.KL:MR DIY; PPB.KL:PPB; "
+    "YTL.KL:YTL Corp; YTLPOWR.KL:YTL Power; TM.KL:Telekom Malaysia; SUNWAY.KL:Sunway; GAMUDA.KL:Gamuda; IJM.KL:IJM; "
+    "PTT.BK:PTT; PTTEP.BK:PTTEP; PTTOR.BK:PTT Oil & Retail; DELTA.BK:Delta Electronics Thailand; AOT.BK:Airports of Thailand; "
+    "CPALL.BK:CP All; CPF.BK:Charoen Pokphand Foods; SCC.BK:Siam Cement; SCB.BK:SCB X; KBANK.BK:Kasikornbank; "
+    "KTB.BK:Krungthai; BBL.BK:Bangkok Bank; TTB.BK:TMBThanachart; ADVANC.BK:Advanced Info; TRUE.BK:True Corp; "
+    "GULF.BK:Gulf Energy; BGRIM.BK:B.Grimm; GPSC.BK:Global Power Synergy; PTTGC.BK:PTT Global Chemical; "
+    "IVL.BK:Indorama Ventures; TOP.BK:Thai Oil; CRC.BK:Central Retail; HMPRO.BK:HomePro; GLOBAL.BK:Siam Global House; "
+    "CPN.BK:Central Pattana; MINT.BK:Minor International; AWC.BK:Asset World; ERW.BK:ERW; BH.BK:Bumrungrad; "
+    "BDMS.BK:Bangkok Dusit; RATCH.BK:RATCH; EGCO.BK:EGCO; BANPU.BK:Banpu; TU.BK:Thai Union; CBG.BK:Carabao; "
+    "MTC.BK:Muangthai Capital; SAWAD.BK:Srisawad; KTC.BK:KTC; LH.BK:Land & Houses; AP.BK:AP Thailand; QH.BK:Quality Houses; "
+    "SCGP.BK:SCG Packaging; AMATA.BK:Amata; WHA.BK:WHA Corp; BTS.BK:BTS Group; "
+    "BDO.PS:BDO Unibank; BPI.PS:Bank of the Philippine Islands; MBT.PS:Metrobank; SECB.PS:Security Bank; "
+    "SM.PS:SM Investments; SMPH.PS:SM Prime; SMIC.PS:SMIC; ALI.PS:Ayala Land; AYALA.PS:Ayala Corp; "
+    "GTCAP.PS:GT Capital; JFC.PS:Jollibee; URC.PS:Universal Robina; MER.PS:Manila Electric; AP.PS:Aboitiz Power; "
+    "ACEN.PS:ACEN; GLO.PS:Globe Telecom; TEL.PS:PLDT; ICT.PS:ICTSI; DMC.PS:DMCI; SMC.PS:San Miguel; "
+    "MPI.PS:Metro Pacific; FGEN.PS:First Gen; FPH.PS:First Philippine Holdings"
+)
+_GLOBAL_STOCKS += _pairs(
+    # Israel (.TA) / Saudi (.SR) / UAE (.AE) / Qatar (.QA) / Turkey (.IS) / Argentina (.BA)
+    "TEVA.TA:Teva; NICE.TA:NICE; CHKP.TA:Check Point; ESLT.TA:Elbit Systems; ICL.TA:ICL Group; "
+    "LUMI.TA:Bank Leumi; POLI.TA:Bank Hapoalim; MZTF.TA:Mizrahi-Tefahot; DSCT.TA:Israel Discount Bank; "
+    "FIBI.TA:First International; BEZQ.TA:Bezeq; NVMI.TA:Nova; CAMT.TA:Camtek; TSEM.TA:Tower Semiconductor; "
+    "WIX.TA:Wix; "
+    "2222.SR:Saudi Aramco; 1120.SR:Al Rajhi Bank; 2010.SR:SABIC; 1180.SR:SNB; 1211.SR:Maaden; "
+    "1150.SR:Alinma Bank; 1140.SR:Bank Albilad; 1010.SR:Riyad Bank; 1050.SR:SABB; 1080.SR:Arab National Bank; "
+    "1060.SR:Saudi Awwal Bank; 4013.SR:Dr Sulaiman Al Habib; 7010.SR:STC; 7020.SR:Mobily; 7030.SR:Zain KSA; "
+    "4300.SR:Dar Al Arkan; 4220.SR:Emaar Economic City; 4250.SR:Jabal Omar; 2280.SR:Almarai; 8210.SR:Bupa Arabia; "
+    "8010.SR:Tawuniya; 2350.SR:Saudi Kayan; 2380.SR:Petro Rabigh; 2310.SR:Sipchem; 2020.SR:SABIC Agri; "
+    "FAB.AE:First Abu Dhabi Bank; EMIRATESNBD.AE:Emirates NBD; ADCB.AE:ADCB; DIB.AE:Dubai Islamic Bank; "
+    "EAND.AE:e&; ALDAR.AE:Aldar Properties; EMAAR.AE:Emaar Properties; DEWA.AE:DEWA; TAQA.AE:TAQA; "
+    "ADNOCGAS.AE:ADNOC Gas; ADNOCDRILL.AE:ADNOC Drilling; ADNOCDIST.AE:ADNOC Distribution; ADNOCLOG.AE:ADNOC L&S; "
+    "IHC.AE:IHC; ALPHADHABI.AE:Alpha Dhabi; ADIB.AE:ADIB; SALIK.AE:Salik; PARKIN.AE:Parkin; TABREED.AE:Tabreed; "
+    "AIRARABIA.AE:Air Arabia; DU.AE:du; "
+    "QNBK.QA:QNB; CBQK.QA:Commercial Bank; MARK.QA:Masraf Al Rayan; QIBK.QA:Qatar Islamic Bank; "
+    "DHBK.QA:Doha Bank; QIIK.QA:Qatar International Islamic; ORDS.QA:Ooredoo; IQCD.QA:Industries Qatar; "
+    "QEWS.QA:Qatar Electricity; QGTS.QA:Nakilat; QFLS.QA:Qatar Fuel; MERS.QA:Al Meera; MCCS.QA:Mannai; "
+    "AHCS.QA:Aamal; ERES.QA:Ezdan; BRES.QA:Barwa; UDCD.QA:United Development; QNCD.QA:Qatar National Cement; "
+    "MPHC.QA:Mesaieed Petrochemical; QAMC.QA:Qatar Aluminium; BLDN.QA:Baladna; "
+    "THYAO.IS:Turkish Airlines; ASELS.IS:Aselsan; BIMAS.IS:BIM; EREGL.IS:Eregli; GARAN.IS:Garanti BBVA; "
+    "AKBNK.IS:Akbank; ISCTR.IS:Is Bankasi; KCHOL.IS:Koc Holding; SISE.IS:Sisecam; TUPRS.IS:Tupras; "
+    "FROTO.IS:Ford Otosan; TOASO.IS:Tofas; SAHOL.IS:Sabanci; YKBNK.IS:Yapi Kredi; TCELL.IS:Turkcell; "
+    "TTKOM.IS:Turk Telekom; PETKM.IS:Petkim; SASA.IS:Sasa; HEKTS.IS:Hektas; "
+    "GGAL.BA:Grupo Galicia; BMA.BA:Banco Macro; BBAR.BA:BBVA Argentina; SUPV.BA:Grupo Supervielle; "
+    "PAMP.BA:Pampa Energia; TGSU2.BA:Transportadora Gas del Sur; YPFD.BA:YPF; CEPU.BA:Central Puerto; "
+    "EDN.BA:Edenor; TRAN.BA:Transener; ALUA.BA:Aluar; TXAR.BA:Ternium Argentina; MIRG.BA:Mirgor; "
+    "LOMA.BA:Loma Negra; BYMA.BA:BYMA; "
+    # Chile (.SN)
+    "SQM-B.SN:SQM; CHILE.SN:Banco de Chile; CENCOSUD.SN:Cencosud; FALABELLA.SN:Falabella; COPEC.SN:Copec; "
+    "ENELAM.SN:Enel Americas; COLBUN.SN:Colbun; AESANDES.SN:AES Andes; AGUAS-A.SN:Aguas Andinas; "
+    "ANDINA-B.SN:Embotelladora Andina; CCU.SN:CCU; CONCHATORO.SN:Concha y Toro; VAPORES.SN:CSAV; "
+    "CAP.SN:CAP; IAM.SN:IAM; ENTEL.SN:Entel; RIPLEY.SN:Ripley; PARAUCO.SN:Parque Arauco; "
+    "MALLPLAZA.SN:Plaza; SECURITY.SN:Banco Security; BCI.SN:Banco BCI; ITAUCL.SN:Itau Chile; "
+    "BSANTANDER.SN:Santander Chile; CMPC.SN:CMPC; SONDA.SN:Sonda; SMU.SN:SMU; FORUS.SN:Forus"
+)
 
 _COMMODITIES = _pairs(
     "GC=F:Gold; SI=F:Silver; CL=F:WTI Crude Oil; BZ=F:Brent Crude; HG=F:Copper; "
@@ -319,14 +634,200 @@ _ETFS = _pairs(
     "COPX:Copper Miners; URA:Uranium; IBIT:iShares Bitcoin; FBTC:Fidelity Bitcoin"
 )
 
-ASSET_CLASSES = {
-    "Stocks": _US_STOCKS,
-    "Crypto": _CRYPTO,
-    "Commodities": _COMMODITIES,
-    "ETFs": _ETFS,
+def _dedupe_pairs(pairs) -> list:
+    seen, out = set(), []
+    for item in pairs:
+        sym, nm = item[0], item[1]
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        out.append((sym, nm))
+    return out
+
+
+STATIC_UNIVERSE = {
+    "Stocks": _dedupe_pairs(_US_STOCKS),
+    "Global Stocks": _dedupe_pairs(_GLOBAL_STOCKS),
+    "Crypto": _dedupe_pairs(_CRYPTO),
+    "Commodities": _dedupe_pairs(_COMMODITIES),
+    "ETFs": _dedupe_pairs(_ETFS),
 }
 
-ALL_SYMBOLS = [(sym, cls) for cls, syms in ASSET_CLASSES.items() for sym, _name in syms]
+# Globals refreshed at runtime by refresh_universe()
+ASSET_CLASSES = {k: list(v) for k, v in STATIC_UNIVERSE.items()}
+ALL_SYMBOLS = _dedupe_pairs([(sym, cls) for cls, syms in ASSET_CLASSES.items() for sym, _nm in syms])
+UNIVERSE_META = {"updated": "built-in", "us_source": "built-in fallback", "crypto_source": "built-in fallback"}
+
+_WIKI_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; PaperTraderUniverse/1.0)"}
+_WIKI_SP_TITLES = [
+    "List_of_S%26P_500_companies",
+    "List_of_S%26P_400_companies",
+    "List_of_S%26P_600_companies",
+]
+_CRYPTO_SKIP = {
+    "USDT", "USDC", "DAI", "FDUSD", "USDE", "USDS", "BUSD", "TUSD", "USDP", "PYUSD",
+    "USDD", "FRAX", "LUSD", "RLUSD", "USD1", "USDT0", "USD0", "USDF", "USR", "XUSD",
+    "USDX", "EURC", "EURT", "GUSD", "USTC", "BFUSD", "STETH", "WSTETH", "WBTC", "WETH",
+    "WEETH", "CBBTC", "USDS", "SUSDE", "USDC.E", "FDUSD", "USDG", "XAUT", "PAXG",
+}
+
+
+def _fetch_sp_universe() -> list:
+    """Fetch S&P 500/400/600 constituents from Wikipedia (~1500 US stocks)."""
+    pairs = []
+    try:
+        import requests
+    except Exception:
+        return pairs
+    for title in _WIKI_SP_TITLES:
+        try:
+            r = requests.get("https://en.wikipedia.org/wiki/" + title, headers=_WIKI_HEADERS, timeout=15)
+            if r.status_code != 200:
+                continue
+            tables = pd.read_html(io.StringIO(r.text))
+            if not tables:
+                continue
+            df = tables[0]
+            sym_col = next((c for c in df.columns if str(c).strip().lower() == "symbol"), None)
+            name_col = next((c for c in df.columns if str(c).strip().lower() in ("security", "company")), None)
+            if sym_col is None:
+                continue
+            for _, row in df.iterrows():
+                sym = str(row[sym_col]).strip()
+                nm = str(row[name_col]).strip() if name_col is not None else sym
+                if not sym or sym.lower() == "nan":
+                    continue
+                pairs.append((sym.replace(".", "-"), nm))
+        except Exception:
+            continue
+    return pairs
+
+
+def _fetch_crypto_universe(limit: int = 250) -> list:
+    """Fetch top crypto by market cap from CoinGecko (free, no key)."""
+    out = []
+    try:
+        import requests
+        r = requests.get(
+            "https://api.coingecko.com/api/v3/coins/markets",
+            params={"vs_currency": "usd", "order": "market_cap_desc", "per_page": 250,
+                    "page": 1, "sparkline": "false"},
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            return out
+        seen = set()
+        for c in r.json():
+            sym = str(c.get("symbol", "")).upper().strip()
+            if not sym or not sym.isalnum() or len(sym) > 10 or sym in _CRYPTO_SKIP or sym in seen:
+                continue
+            seen.add(sym)
+            out.append((f"{sym}-USD", str(c.get("name") or sym)))
+            if len(out) >= limit:
+                break
+    except Exception:
+        pass
+    return out
+
+
+def _universe_cache_path() -> str:
+    return os.path.join(DATA_DIR, "universe_cache.json")
+
+
+def load_extended_universe(force: bool = False) -> dict:
+    """Full universe: static lists + live S&P 1500 + CoinGecko top-250 crypto (24h cache)."""
+    cache_file = _universe_cache_path()
+    cached = None
+    if not force:
+        try:
+            if os.path.exists(cache_file):
+                age = datetime.now().timestamp() - os.path.getmtime(cache_file)
+                if age < 86400:
+                    with open(cache_file, "r", encoding="utf-8") as f:
+                        cached = json.load(f)
+        except Exception:
+            cached = None
+    if isinstance(cached, dict) and cached.get("Stocks"):
+        return cached
+
+    us = _dedupe_pairs(_fetch_sp_universe())
+    crypto_live = _dedupe_pairs(_fetch_crypto_universe(250))
+    stocks = us if len(us) >= 100 else list(STATIC_UNIVERSE["Stocks"])
+    crypto = _dedupe_pairs(list(STATIC_UNIVERSE["Crypto"]) + crypto_live) if crypto_live else list(STATIC_UNIVERSE["Crypto"])
+    universe = {
+        "Stocks": [list(p) for p in stocks],
+        "Global Stocks": [list(p) for p in STATIC_UNIVERSE["Global Stocks"]],
+        "Crypto": [list(p) for p in crypto],
+        "Commodities": [list(p) for p in STATIC_UNIVERSE["Commodities"]],
+        "ETFs": [list(p) for p in STATIC_UNIVERSE["ETFs"]],
+        "_meta": {
+            "updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "us_source": "S&P 500+400+600 (Wikipedia)" if len(us) >= 100 else "built-in fallback",
+            "crypto_source": "CoinGecko top 250 + built-in" if crypto_live else "built-in fallback",
+        },
+    }
+    try:
+        ensure_dir()
+        with open(cache_file, "w", encoding="utf-8") as f:
+            json.dump(universe, f)
+    except Exception:
+        pass
+    return universe
+
+
+def apply_universe(universe: dict):
+    """Update global ASSET_CLASSES / ALL_SYMBOLS from a universe dict."""
+    global ASSET_CLASSES, ALL_SYMBOLS, UNIVERSE_META
+    ASSET_CLASSES = {k: [tuple(p) for p in v] for k, v in universe.items() if not str(k).startswith("_")}
+    ALL_SYMBOLS = _dedupe_pairs([(sym, cls) for cls, syms in ASSET_CLASSES.items() for sym, _nm in syms])
+    UNIVERSE_META = universe.get("_meta", {})
+
+
+def refresh_universe(force: bool = False):
+    """Load extended universe (24h cached) and update globals. Never raises."""
+    try:
+        apply_universe(load_extended_universe(force=force))
+    except Exception:
+        try:
+            apply_universe({k: [list(p) for p in v] for k, v in STATIC_UNIVERSE.items()})
+        except Exception:
+            pass
+
+
+def _stride_sample(items: list, limit: int) -> list:
+    """Pick `limit` items evenly spread across a list (alphabetical tickers → broad coverage)."""
+    if limit <= 0 or limit >= len(items):
+        return list(items)
+    step = len(items) / float(limit)
+    return [items[min(int(i * step), len(items) - 1)] for i in range(limit)]
+
+
+def build_scan_targets(scope: str, limit: int) -> list:
+    """Build the list of (symbol, asset_class) to scan for a scope and a symbol limit."""
+    try:
+        limit = int(limit)
+    except Exception:
+        limit = 0
+    if scope != "All asset classes":
+        return _stride_sample([(sym, scope) for sym, _nm in ASSET_CLASSES.get(scope, [])], limit)
+    classes = list(ASSET_CLASSES.keys())
+    pools = {c: [(sym, c) for sym, _nm in ASSET_CLASSES.get(c, [])] for c in classes}
+    total = sum(len(v) for v in pools.values())
+    if limit <= 0 or limit >= total:
+        return [t for c in classes for t in pools[c]]
+    quotas = {c: min(len(pools[c]), max(1, int(limit * len(pools[c]) / total))) for c in classes}
+    while sum(quotas.values()) > limit:
+        c = max((c for c in classes if quotas[c] > 1), key=lambda c: quotas[c])
+        quotas[c] -= 1
+    while sum(quotas.values()) < limit:
+        c = max((c for c in classes if quotas[c] < len(pools[c])),
+                key=lambda c: len(pools[c]) / (quotas[c] + 1))
+        quotas[c] += 1
+    out = []
+    for c in classes:
+        out.extend(_stride_sample(pools[c], quotas[c]))
+    return out
 
 
 def fetch_ticker(symbol: str, period: str = "3mo") -> Optional[yf.Ticker]:
@@ -942,18 +1443,13 @@ def auto_cycle(settings: dict, capital: float, progress_cb=None) -> dict:
     settings = dict(settings)
     capital = float(capital)
 
-    # 1) Choose scan universe
+    # 1) Choose scan universe (spread across asset classes when scope = all)
     scope = settings.get("scope", "All asset classes")
-    if scope == "All asset classes":
-        targets = list(ALL_SYMBOLS)
-    else:
-        targets = [(sym, scope) for sym, _n in ASSET_CLASSES.get(scope, [])]
     try:
         limit = int(settings.get("scan_limit", 60))
     except Exception:
         limit = 60
-    if limit > 0:
-        targets = targets[:limit]
+    targets = build_scan_targets(scope, limit)
 
     # 2) Scan markets (Scanner + Technical Analyst agents)
     scan_results = batch_scan(targets, chunk_size=40, progress_cb=progress_cb)
@@ -1218,6 +1714,9 @@ def compute_performance_history(positions: list[Position], trades_df: pd.DataFra
 def main():
     st.set_page_config(page_title="Paper Trader — Agent Factory", page_icon="📈", layout="wide")
 
+    # Load the extended universe (S&P 1500 + global stocks + top-250 crypto + commodities + ETFs), 24h cached
+    refresh_universe()
+
     if "capital" not in st.session_state:
         st.session_state.capital = 10000.0  # $10k fictional starting capital
     if "positions" not in st.session_state:
@@ -1463,9 +1962,16 @@ def main():
             help="Select one or more symbols, or leave empty to scan all.",
         )
 
-        st.caption(f"Universe size: **{len(ALL_SYMBOLS)} symbols** — "
-                   f"Stocks {len(ASSET_CLASSES['Stocks'])} · Crypto {len(ASSET_CLASSES['Crypto'])} · "
-                   f"Commodities {len(ASSET_CLASSES['Commodities'])} · ETFs {len(ASSET_CLASSES['ETFs'])}")
+        counts = " · ".join(f"{cls} **{len(ASSET_CLASSES.get(cls, []))}**" for cls in ASSET_CLASSES)
+        st.caption(f"🌍 Universe: **{len(ALL_SYMBOLS):,} symbols** — {counts}")
+        meta = UNIVERSE_META or {}
+        if meta:
+            st.caption(f"Lists: US {meta.get('us_source', '—')} · Crypto {meta.get('crypto_source', '—')} · "
+                       f"updated {meta.get('updated', '—')} (auto-refreshed every 24h)")
+        if st.button("🔄 Refresh symbol lists now", help="Re-fetch S&P 1500 constituents and top-250 crypto from the web"):
+            with st.spinner("Fetching fresh symbol lists..."):
+                refresh_universe(force=True)
+            st.rerun()
 
         custom_txt = st.text_input(
             "➕ Custom tickers (comma-separated, any Yahoo Finance symbol, e.g. `AAPL, BTC-USD, GC=F, SAP.DE`)",
@@ -1479,7 +1985,7 @@ def main():
         with col_b:
             limit = st.select_slider(
                 "Max symbols to scan (higher = slower)",
-                options=[25, 50, 100, 200, 400, 1000],
+                options=[25, 50, 100, 200, 400, 1000, 2000],
                 value=100,
             )
 
@@ -1489,10 +1995,9 @@ def main():
             elif custom_txt.strip():
                 extras = [x.strip().upper() for x in re.split(r"[,\s;]+", custom_txt) if x.strip()]
                 targets = [(s, "Custom") for s in extras]
-            elif scan_mode == "All asset classes":
-                targets = ALL_SYMBOLS
             else:
-                targets = [(s[0], selected_class) for s in ASSET_CLASSES[selected_class]]
+                scope_for_scan = "All asset classes" if scan_mode == "All asset classes" else selected_class
+                targets = build_scan_targets(scope_for_scan, int(limit))
 
             # add custom tickers even if selections exist
             if custom_txt.strip() and selected_symbols:
@@ -1500,7 +2005,6 @@ def main():
                 seen = {t[0] for t in targets}
                 targets += [(s, "Custom") for s in extras if s not in seen]
 
-            targets = targets[:int(limit)] if limit < len(targets) else targets
             progress = st.progress(0, text="Starting scan...")
 
             def _cb(done, total):

@@ -119,10 +119,13 @@ streamlit run app.py
 
 | Category | Examples |
 |---|---|
-| 📊 Stocks | AAPL · MSFT · GOOGL · TSLA · NVDA · META · JPM · NFLX · BA · AMD |
-| ₿ Crypto | BTC-USD · ETH-USD · SOL-USD · XRP-USD · ADA-USD · DOGE-USD · AVAX-USD · DOT-USD |
-| 🥇 Commodities | Gold (GC=F) · Silver (SI=F) · Crude Oil (CL=F) · Copper (HG=F) · Platinum (PL=F) |
-| 💼 ETFs | SPY · QQQ · IWM · DIA · GLD · TLT · XLF · XLK · XLE |
+| 📊 **US Stocks** (~1,500) | Full **S&P 500 + S&P 400 + S&P 600** — refreshed live from Wikipedia every 24h (built-in fallback ~290 names) |
+| 🌍 **Global Stocks** (~1,200) | UK (.L) · Germany (.DE) · France (.PA) · Netherlands · Iberia · Italy · Switzerland · Nordics · Poland · Greece · Japan (.T) · Hong Kong (.HK) · China A-shares (.SS/.SZ) · Taiwan (.TW) · Korea (.KS) · India (.NS) · Canada (.TO) · Australia (.AX) · NZ · Brazil (.SA) · Mexico (.MX) · South Africa (.JO) · Singapore · Indonesia · Malaysia · Thailand · Philippines · Israel · Saudi · UAE · Qatar · Turkey · Argentina · Chile |
+| ₿ **Crypto** (~320) | Top-250 by market cap from **CoinGecko** (stablecoins filtered) + ~170 built-in: BTC, ETH, SOL, XRP, BNB, DOGE, ADA, AVAX, LINK, SUI, TON, HYPE, … |
+| 🥇 **Commodities** (22) | Gold · Silver · WTI & Brent Crude · Copper · Platinum · Palladium · Natural Gas · Corn · Wheat · Soybeans · Coffee · Sugar · Cocoa · Cotton · Cattle · Hogs · Gasoline · Heating Oil |
+| 💼 **ETFs** (64) | SPY · QQQ · IWM · DIA · VOO · VTI · sector SPDRs · country ETFs (EEM, EFA, EWJ, FXI, INDA, EWZ, EWG, …) · bonds (TLT, HYG, LQD) · gold/silver/oil · miners · biotech · defense · clean energy · crypto ETFs (IBIT, FBTC) |
+
+> **Total: ~3,100+ unique tradeable symbols worldwide.** Symbol lists auto-refresh every 24h; hit **🔄 Refresh symbol lists now** in the Scanner tab to force a refresh. For even more, paste any Yahoo Finance tickers into the custom tickers box.
 
 ---
 
