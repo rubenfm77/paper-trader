@@ -1849,6 +1849,483 @@ def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict
     return report
 
 
+# ─── Historical Backtest Engine (Strategy Lab) ─────────────────────────
+
+def compute_score_series(ind: pd.DataFrame) -> pd.Series:
+    """Vectorized strategy score for every bar — same formula as detect_patterns + analyze_history.
+
+    Uses the exact signal set of the live Analyst (RSI extremes, MACD cross, MA10/MA20 cross,
+    MA20/MA50 cross, price vs MA50, engulfing candles, Bollinger band touches). Each bar only
+    uses information available at that bar's close. Returns a Series of rounded scores (NaN
+    for the first 29 bars where the live analyst would not have enough history).
+    """
+    n = len(ind)
+    close = ind["Close"]
+    open_ = ind["Open"]
+    bull = np.zeros(n)
+    bear = np.zeros(n)
+
+    def add(mask, strength, arr):
+        try:
+            m = mask.fillna(False).to_numpy(dtype=bool)
+        except Exception:
+            m = np.asarray(mask, dtype=bool)
+        arr[m] += strength
+
+    if "RSI" in ind.columns:
+        rsi = ind["RSI"]
+        add(rsi < 30, 0.7, bull)
+        add(rsi > 70, 0.7, bear)
+
+    if "MACD" in ind.columns and "MACD_Signal" in ind.columns:
+        macd, sig = ind["MACD"], ind["MACD_Signal"]
+        pm, ps = macd.shift(1), sig.shift(1)
+        add((pm <= ps) & (macd > sig), 0.8, bull)
+        add((pm >= ps) & (macd < sig), 0.8, bear)
+
+    if all(c in ind.columns for c in ("MA10", "MA20", "MA50")):
+        ma10, ma20, ma50 = ind["MA10"], ind["MA20"], ind["MA50"]
+        p10, p20, p50 = ma10.shift(1), ma20.shift(1), ma50.shift(1)
+        add((p10 <= p20) & (ma10 > ma20), 0.75, bull)
+        add((p10 >= p20) & (ma10 < ma20), 0.75, bear)
+        add((p20 <= p50) & (ma20 > ma50), 0.85, bull)
+        add((p20 >= p50) & (ma20 < ma50), 0.85, bear)
+        add(ma50.notna() & (close > ma50), 0.6, bull)
+        add(ma50.notna() & (close <= ma50), 0.6, bear)
+
+    po, pc = open_.shift(1), close.shift(1)
+    pbody = (pc - po).abs()
+    cbody = (close - open_).abs()
+    add((pc < po) & (close > open_) & (cbody > pbody) & (close > po), 0.8, bull)
+    add((pc > po) & (close < open_) & (cbody > pbody) & (close < po), 0.8, bear)
+
+    if "BB_upper" in ind.columns and "BB_lower" in ind.columns:
+        add(close < ind["BB_lower"], 0.65, bull)
+        add(close > ind["BB_upper"], 0.65, bear)
+
+    denom = np.maximum(bull + bear, 0.5)
+    raw = np.clip((bull - bear) / denom, -1.0, 1.0)
+    valid = np.zeros(n, dtype=bool)
+    if n >= 30:
+        valid[29:] = True
+    valid &= close.notna().to_numpy()
+    score = np.where(valid, np.round(raw, 2), np.nan)
+    return pd.Series(score, index=ind.index, name="score")
+
+
+def compute_backtest_stats(trades_df: pd.DataFrame, equity_df: pd.DataFrame, capital: float) -> dict:
+    """Aggregate trade and equity statistics for a backtest result."""
+    capital = float(capital or 0.0)
+    empty_side = {"trades": 0, "win_rate": 0.0, "total_pnl": 0.0, "avg_pnl": 0.0, "best": 0.0, "worst": 0.0}
+    stats = {
+        "final_equity": capital, "total_return_pct": 0.0, "realized_pnl": 0.0,
+        "n_trades": 0, "win_rate": 0.0, "profit_factor": 0.0, "avg_win": 0.0, "avg_loss": 0.0,
+        "best": 0.0, "worst": 0.0, "expectancy": 0.0, "max_dd_pct": 0.0, "max_dd_usd": 0.0,
+        "long": dict(empty_side), "short": dict(empty_side), "exit_reasons": {},
+        "equity_days": int(len(equity_df)) if equity_df is not None else 0,
+    }
+    if equity_df is not None and not equity_df.empty and "equity" in equity_df.columns:
+        eq = pd.to_numeric(equity_df["equity"], errors="coerce").dropna()
+        if len(eq):
+            final = float(eq.iloc[-1])
+            stats["final_equity"] = round(final, 2)
+            stats["total_return_pct"] = round((final / capital - 1.0) * 100.0, 2) if capital else 0.0
+            peak = eq.cummax()
+            dd_usd = eq - peak
+            dd_pct = (eq / peak - 1.0) * 100.0
+            stats["max_dd_usd"] = round(float(dd_usd.min()), 2)
+            stats["max_dd_pct"] = round(float(dd_pct.min()), 2)
+    if trades_df is None or trades_df.empty or "pnl_usd" not in trades_df.columns:
+        return stats
+
+    pnl = pd.to_numeric(trades_df["pnl_usd"], errors="coerce").fillna(0.0)
+    n = int(len(pnl))
+    wins = pnl[pnl > 0]
+    losses = pnl[pnl <= 0]
+    gross_win = float(wins.sum())
+    gross_loss = float(abs(losses.sum()))
+    stats.update({
+        "n_trades": n,
+        "realized_pnl": round(float(pnl.sum()), 2),
+        "win_rate": round((len(wins) / n) * 100.0, 1) if n else 0.0,
+        "profit_factor": round(gross_win / gross_loss, 2) if gross_loss > 0 else (float("inf") if gross_win > 0 else 0.0),
+        "avg_win": round(float(wins.mean()), 2) if len(wins) else 0.0,
+        "avg_loss": round(float(abs(losses.mean())), 2) if len(losses) else 0.0,
+        "best": round(float(pnl.max()), 2),
+        "worst": round(float(pnl.min()), 2),
+        "expectancy": round(float(pnl.mean()), 2),
+    })
+    if "side" in trades_df.columns:
+        for side, key in (("LONG", "long"), ("SHORT", "short")):
+            sub = trades_df[trades_df["side"] == side]
+            sp = pd.to_numeric(sub["pnl_usd"], errors="coerce").fillna(0.0) if len(sub) else pd.Series(dtype=float)
+            stats[key] = {
+                "trades": int(len(sub)),
+                "win_rate": round(float((sp > 0).mean() * 100.0), 1) if len(sp) else 0.0,
+                "total_pnl": round(float(sp.sum()), 2) if len(sp) else 0.0,
+                "avg_pnl": round(float(sp.mean()), 2) if len(sp) else 0.0,
+                "best": round(float(sp.max()), 2) if len(sp) else 0.0,
+                "worst": round(float(sp.min()), 2) if len(sp) else 0.0,
+            }
+    if "exit_reason" in trades_df.columns:
+        stats["exit_reasons"] = {str(k): int(v) for k, v in trades_df["exit_reason"].value_counts().items()}
+    return stats
+
+
+def run_backtest(data: dict, settings: dict, capital: float) -> dict:
+    """Event-driven daily backtest of the Auto-Pilot strategy (fictional paper trading).
+
+    Mirrors the live agents: same score formula, risk_manager SL/TP rules, R:R >= 1.2 filter,
+    risk-based sizing, max positions / max % per position, optional shorts.
+    Execution: signal at bar close -> entry at NEXT bar open (no lookahead); exits checked
+    with the bar's High/Low; if SL and TP are both touched in one bar, SL is assumed first.
+    """
+    capital = float(capital)
+    min_score = abs(float(settings.get("min_score", 0.35)))
+    allow_shorts = bool(settings.get("allow_shorts", True))
+    try:
+        max_positions = max(1, int(settings.get("max_positions", 5)))
+    except Exception:
+        max_positions = 5
+    risk_pct = float(settings.get("risk_per_trade_pct", 1.0))
+    max_position_pct = float(settings.get("max_position_pct", 20.0))
+    slippage = max(0.0, float(settings.get("slippage_bps", 5.0))) / 10000.0
+    try:
+        max_hold = max(0, int(settings.get("max_hold_bars", 0) or 0))
+    except Exception:
+        max_hold = 0
+
+    class_map = {}
+    for cls, syms in ASSET_CLASSES.items():
+        for sym, _nm in syms:
+            class_map.setdefault(sym, cls)
+
+    prepared, missing, bh_returns = {}, [], []
+    all_dates = set()
+    for sym, hist in (data or {}).items():
+        try:
+            if hist is None or hist.empty or len(hist) < 60:
+                missing.append(sym)
+                continue
+            h = hist.copy()
+            for c in ("Open", "High", "Low", "Close"):
+                if c not in h.columns:
+                    raise KeyError(c)
+                h[c] = pd.to_numeric(h[c], errors="coerce")
+            if "Volume" not in h.columns:
+                h["Volume"] = 0
+            h = h.dropna(subset=["Open", "High", "Low", "Close"])
+            if len(h) < 60:
+                missing.append(sym)
+                continue
+            ind = compute_indicators(h)
+            ind["score"] = compute_score_series(ind)
+            first_close, last_close = float(ind["Close"].iloc[0]), float(ind["Close"].iloc[-1])
+            if first_close > 0:
+                bh_returns.append((last_close / first_close - 1.0) * 100.0)
+            prepared[sym] = (ind, class_map.get(sym, "Custom"))
+            all_dates.update(ind.index.tolist())
+        except Exception:
+            missing.append(sym)
+            continue
+
+    buy_hold_pct = float(np.mean(bh_returns)) if bh_returns else 0.0
+    if not prepared:
+        return {
+            "trades": pd.DataFrame(), "equity": pd.DataFrame(),
+            "stats": compute_backtest_stats(pd.DataFrame(), pd.DataFrame(), capital),
+            "buy_hold_pct": 0.0, "symbols": [], "missing": missing,
+            "period": settings.get("period", ""), "capital": capital, "settings": dict(settings),
+        }
+
+    dates = sorted(all_dates)
+    cash = capital
+    positions, pending, trades, equity_rows = [], [], [], []
+    last_close = {}
+    equity_prev = capital
+
+    for dt in dates:
+        bars = {}
+        for sym, (ind, _cls) in prepared.items():
+            if dt in ind.index:
+                row = ind.loc[dt]
+                if isinstance(row, pd.DataFrame):
+                    row = row.iloc[-1]
+                bars[sym] = row
+        if not bars:
+            continue
+        for sym, row in bars.items():
+            if pd.notna(row["Close"]):
+                last_close[sym] = float(row["Close"])
+
+        # 1) Execute yesterday's signals at today's open
+        pending.sort(key=lambda o: abs(o["score"]), reverse=True)
+        for order in pending:
+            sym = order["symbol"]
+            if sym not in bars or any(p["symbol"] == sym for p in positions):
+                continue
+            if len(positions) >= max_positions:
+                continue
+            row = bars[sym]
+            op = float(row["Open"]) if pd.notna(row["Open"]) else 0.0
+            if op <= 0:
+                continue
+            side = order["side"]
+            fill = op * (1.0 + slippage) if side == "LONG" else op * (1.0 - slippage)
+            sl, tp = order["stop_loss"], order["take_profit"]
+            if side == "LONG" and (fill <= sl or fill >= tp):
+                continue  # gapped past an exit level before entry
+            if side == "SHORT" and (fill >= sl or fill <= tp):
+                continue
+            qty, cost = compute_position_size(equity_prev, cash, fill, sl, risk_pct, max_position_pct)
+            if qty <= 0 or cost < 10 or cost > cash + 1e-6:
+                continue
+            cash -= cost
+            positions.append({
+                "symbol": sym, "side": side, "asset_class": order["asset_class"],
+                "entry_date": str(dt)[:10], "signal_date": order["signal_date"],
+                "entry_price": fill, "quantity": qty, "cost": cost, "stop_loss": sl,
+                "take_profit": tp, "score": order["score"], "bars_held": 0,
+            })
+
+        # 2) Manage open positions with today's OHLC (including same-day entries)
+        still_open = []
+        for p in positions:
+            sym = p["symbol"]
+            row = bars.get(sym)
+            if row is None:
+                still_open.append(p)
+                continue
+            o, hi, lo, cl = (float(row["Open"]), float(row["High"]),
+                             float(row["Low"]), float(row["Close"]))
+            sl, tp = p["stop_loss"], p["take_profit"]
+            exit_price, reason = None, None
+            if p["side"] == "LONG":
+                if o <= sl:
+                    exit_price, reason = o, "STOP LOSS"
+                elif o >= tp:
+                    exit_price, reason = o, "TAKE PROFIT"
+                elif lo <= sl and hi >= tp:
+                    exit_price, reason = sl, "STOP LOSS"  # conservative when both touched
+                elif lo <= sl:
+                    exit_price, reason = sl, "STOP LOSS"
+                elif hi >= tp:
+                    exit_price, reason = tp, "TAKE PROFIT"
+            else:
+                if o >= sl:
+                    exit_price, reason = o, "STOP LOSS"
+                elif o <= tp:
+                    exit_price, reason = o, "TAKE PROFIT"
+                elif hi >= sl and lo <= tp:
+                    exit_price, reason = sl, "STOP LOSS"
+                elif hi >= sl:
+                    exit_price, reason = sl, "STOP LOSS"
+                elif lo <= tp:
+                    exit_price, reason = tp, "TAKE PROFIT"
+            p["bars_held"] += 1
+            if exit_price is None and max_hold > 0 and p["bars_held"] >= max_hold:
+                exit_price, reason = cl, "TIME EXIT"
+            if exit_price is not None:
+                xfill = exit_price * (1.0 - slippage) if p["side"] == "LONG" else exit_price * (1.0 + slippage)
+                if p["side"] == "LONG":
+                    pnl = (xfill - p["entry_price"]) * p["quantity"]
+                else:
+                    pnl = (p["entry_price"] - xfill) * p["quantity"]
+                cash += p["cost"] + pnl
+                trades.append({
+                    "symbol": sym, "side": p["side"], "asset_class": p["asset_class"],
+                    "signal_date": p.get("signal_date", ""), "entry_date": p["entry_date"],
+                    "exit_date": str(dt)[:10],
+                    "entry_price": round(p["entry_price"], 6), "exit_price": round(xfill, 6),
+                    "quantity": round(p["quantity"], 8), "stop_loss": sl, "take_profit": tp,
+                    "exit_reason": reason, "pnl_usd": round(pnl, 2),
+                    "pnl_pct": round((pnl / p["cost"] * 100.0) if p["cost"] else 0.0, 2),
+                    "bars_held": p["bars_held"], "score": p["score"],
+                })
+            else:
+                still_open.append(p)
+        positions = still_open
+
+        # 3) Signals at today's close -> pending orders for next bar's open
+        pending = []
+        open_syms = {p["symbol"] for p in positions}
+        for sym, row in bars.items():
+            if sym in open_syms:
+                continue
+            sc = row.get("score")
+            if sc is None or pd.isna(sc):
+                continue
+            sc = float(sc)
+            if sc >= min_score:
+                action, side = "BUY", "LONG"
+            elif allow_shorts and sc <= -min_score:
+                action, side = "SELL", "SHORT"
+            else:
+                continue
+            atr = row.get("ATR")
+            price = float(row["Close"])
+            if pd.isna(atr) or price <= 0:
+                continue
+            risk_info = risk_manager({"symbol": sym, "action": action, "entry_price": price,
+                                      "price": price, "score": sc, "atr": float(atr)})
+            if not risk_info.get("approved"):
+                continue
+            recs = risk_info.get("recommendations", {})
+            sl, tp = recs.get("stop_loss"), recs.get("take_profit")
+            if not sl or not tp:
+                continue
+            try:
+                if float(recs.get("risk_reward_ratio", 0)) < 1.2:
+                    continue
+            except Exception:
+                continue
+            pending.append({
+                "symbol": sym, "side": side, "score": sc, "stop_loss": float(sl),
+                "take_profit": float(tp), "asset_class": prepared[sym][1], "signal_date": str(dt)[:10],
+            })
+
+        # 4) Mark-to-market equity at close
+        pos_value = 0.0
+        for p in positions:
+            px = last_close.get(p["symbol"], p["entry_price"])
+            if p["side"] == "LONG":
+                pos_value += p["cost"] + (px - p["entry_price"]) * p["quantity"]
+            else:
+                pos_value += p["cost"] + (p["entry_price"] - px) * p["quantity"]
+        equity_prev = cash + pos_value
+        equity_rows.append({"date": dt, "equity": round(equity_prev, 2),
+                            "cash": round(cash, 2), "open_positions": len(positions)})
+
+    # Close anything still open at the final close ("OPEN @ END")
+    for p in positions:
+        px = last_close.get(p["symbol"], p["entry_price"])
+        if p["side"] == "LONG":
+            pnl = (px - p["entry_price"]) * p["quantity"]
+        else:
+            pnl = (p["entry_price"] - px) * p["quantity"]
+        cash += p["cost"] + pnl
+        trades.append({
+            "symbol": p["symbol"], "side": p["side"], "asset_class": p["asset_class"],
+            "signal_date": p.get("signal_date", ""), "entry_date": p["entry_date"],
+            "exit_date": str(dates[-1])[:10],
+            "entry_price": round(p["entry_price"], 6), "exit_price": round(px, 6),
+            "quantity": round(p["quantity"], 8), "stop_loss": p["stop_loss"],
+            "take_profit": p["take_profit"], "exit_reason": "OPEN @ END",
+            "pnl_usd": round(pnl, 2),
+            "pnl_pct": round((pnl / p["cost"] * 100.0) if p["cost"] else 0.0, 2),
+            "bars_held": p["bars_held"], "score": p["score"],
+        })
+
+    trades_df = pd.DataFrame(trades)
+    equity_df = pd.DataFrame(equity_rows)
+    if equity_df.empty:
+        equity_df = pd.DataFrame([{"date": dates[-1], "equity": round(capital, 2),
+                                   "cash": round(capital, 2), "open_positions": 0}])
+    stats = compute_backtest_stats(trades_df, equity_df, capital)
+    if trades_df.empty:
+        stats["realized_pnl"] = round(float(cash) - capital, 2)
+    return {
+        "trades": trades_df, "equity": equity_df, "stats": stats,
+        "buy_hold_pct": round(buy_hold_pct, 2), "symbols": list(prepared.keys()),
+        "missing": missing, "period": settings.get("period", ""),
+        "capital": capital, "settings": dict(settings),
+    }
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def download_backtest_history(symbols: tuple, period: str) -> dict:
+    """Download daily OHLCV history for backtesting (cached 1 hour). Returns {symbol: DataFrame}."""
+    out = {}
+    syms = [s for s in dict.fromkeys(symbols) if s]
+    if not syms:
+        return out
+    data = None
+    try:
+        data = yf.download(
+            tickers=syms, period=period, interval="1d", group_by="ticker",
+            threads=True, progress=False, auto_adjust=True,
+        )
+    except Exception:
+        data = None
+    if data is None or data.empty:
+        return out
+    for sym in syms:
+        try:
+            if isinstance(data.columns, pd.MultiIndex):
+                if sym not in data.columns.get_level_values(0):
+                    continue
+                h = data[sym].dropna(how="all").copy()
+            else:
+                h = data.dropna(how="all").copy()
+            if h.empty or "Close" not in h.columns:
+                continue
+            keep = [c for c in ("Open", "High", "Low", "Close", "Volume") if c in h.columns]
+            h = h[keep].dropna(subset=["Close"])
+            if isinstance(h.index, pd.DatetimeIndex):
+                try:
+                    if h.index.tz is not None:
+                        h.index = h.index.tz_localize(None)
+                except Exception:
+                    pass
+                # Exclude today's partial/forming daily candle
+                h = h[h.index.normalize() < pd.Timestamp.today().normalize()]
+            if not h.empty:
+                out[sym] = h
+        except Exception:
+            continue
+    return out
+
+
+# ─── Backup / restore helpers ──────────────────────────────────────────
+
+def build_state_snapshot() -> dict:
+    """Full app state as a JSON-serializable dict (for backup/restore on Streamlit Cloud)."""
+    def _records(df: pd.DataFrame) -> list:
+        if df is None or df.empty:
+            return []
+        try:
+            return json.loads(df.to_json(orient="records", date_format="iso"))
+        except Exception:
+            return []
+
+    return {
+        "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "positions": [asdict(p) for p in load_positions()],
+        "closed_trades": _records(load_closed_trades()),
+        "equity_history": _records(load_equity_history()),
+        "trades": _records(load_trades()),
+        "portfolio": _records(load_portfolio_history()),
+        "auto_state": load_auto_state(),
+    }
+
+
+def restore_state_snapshot(payload: dict) -> bool:
+    """Restore state from a backup dict created by build_state_snapshot()."""
+    try:
+        if not isinstance(payload, dict):
+            return False
+        if not any(k in payload for k in ("positions", "closed_trades", "equity_history", "auto_state")):
+            return False
+        ensure_dir()
+        pos = payload.get("positions") or []
+        save_csv(pd.DataFrame(pos) if pos else pd.DataFrame(), POSITIONS_CSV)
+        for key, path in (
+            ("closed_trades", CLOSED_CSV),
+            ("equity_history", EQUITY_CSV),
+            ("trades", TRADES_CSV),
+            ("portfolio", PORTFOLIO_CSV),
+        ):
+            rows = payload.get(key) or []
+            save_csv(pd.DataFrame(rows) if rows else pd.DataFrame(), path)
+        if isinstance(payload.get("auto_state"), dict):
+            merged = load_auto_state()
+            merged.update(payload["auto_state"])
+            save_auto_state(merged)
+        return True
+    except Exception:
+        return False
+
+
 # ─── Plot helpers ───────────────────────────────────────────────────────
 
 def plot_chart(analysis: dict):
@@ -2027,8 +2504,8 @@ def main():
         st.write("✅ **PortfolioManager** — Tracks daily/monthly metrics")
 
     # ─── Tabs ──────────────────────────────────────────────────────
-    tab_auto, tab1, tab2, tab3, tab4 = st.tabs([
-        "🤖 Auto-Pilot", "🔍 Scanner", "📊 Analysis & Trade", "📈 Performance", "📋 History"
+    tab_auto, tab1, tab2, tab_bt, tab3, tab4 = st.tabs([
+        "🤖 Auto-Pilot", "🔍 Scanner", "📊 Analysis & Trade", "🧪 Backtest", "📈 Performance", "📋 History"
     ])
 
     # ═══ TAB 0: AUTO-PILOT ═════════════════════════════════════════
@@ -2605,7 +3082,230 @@ def main():
         else:
             st.info("👈 Select a symbol from the **Scanner** tab to see detailed analysis.")
 
-    # ═══ TAB 3: PERFORMANCE ══════════════════════════════════════
+    # ═══ TAB 3: BACKTEST (STRATEGY LAB) ═════════════════════════════
+    with tab_bt:
+        st.header("🧪 Strategy Backtest — does the agent actually work?")
+        st.markdown(
+            "Replays the **same signals, risk rules and SL/TP logic as Auto-Pilot** on historical daily candles "
+            "(free Yahoo Finance data). Signals are evaluated at the close and entered at the **next open** "
+            "(no lookahead). If stop-loss and take-profit are both touched in the same bar, **stop-loss is assumed first** "
+            "(conservative). Trades still open at the end are marked at the last close."
+        )
+
+        bt_presets = {
+            "Diversified preset": ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META",
+                                   "BTC-USD", "ETH-USD", "SOL-USD", "GC=F", "CL=F"],
+        }
+        bc1, bc2 = st.columns([1, 2])
+        with bc1:
+            bt_choice = st.selectbox("Universe", ["Diversified preset"] + list(ASSET_CLASSES.keys()),
+                                     key="bt_universe")
+        with bc2:
+            if bt_choice == "Diversified preset":
+                bt_options = bt_presets["Diversified preset"]
+                bt_default = list(bt_options[:12])
+            else:
+                bt_options = [s for s, _n in ASSET_CLASSES.get(bt_choice, [])]
+                bt_default = bt_options[:min(8, len(bt_options))]
+            bt_symbols = st.multiselect(
+                "Symbols to test (max 30 — more symbols = wider coverage, slower download)",
+                options=bt_options, default=bt_default,
+                key=f"bt_syms_{bt_choice}", max_selections=30,
+            )
+
+        with st.expander("⚙️ Backtest settings", expanded=True):
+            s1, s2, s3, s4, s5, s6 = st.columns(6)
+            with s1:
+                bt_period = st.selectbox("History period", ["6mo", "1y", "2y", "5y"], index=2, key="bt_period")
+            with s2:
+                bt_min_score = st.slider("Min |score| to trade", 0.10, 0.90,
+                                         float(st.session_state.auto_state.get("min_score", 0.35)), 0.05,
+                                         key="bt_min_score")
+            with s3:
+                bt_shorts = st.checkbox("Allow shorts",
+                                        value=bool(st.session_state.auto_state.get("allow_shorts", True)),
+                                        key="bt_shorts")
+            with s4:
+                bt_risk = st.number_input("Risk % / trade", min_value=0.1, max_value=10.0,
+                                          value=float(st.session_state.auto_state.get("risk_per_trade_pct", 1.0)),
+                                          step=0.1, key="bt_risk")
+            with s5:
+                bt_maxpos = st.number_input("Max open positions", min_value=1, max_value=25,
+                                            value=int(st.session_state.auto_state.get("max_positions", 5)),
+                                            step=1, key="bt_maxpos")
+            with s6:
+                bt_maxpct = st.number_input("Max % equity / position", min_value=1.0, max_value=100.0,
+                                            value=float(st.session_state.auto_state.get("max_position_pct", 20.0)),
+                                            step=1.0, key="bt_maxpct")
+            s7, s8, s9 = st.columns(3)
+            with s7:
+                bt_slip = st.number_input("Slippage (bps per side)", min_value=0.0, max_value=100.0,
+                                          value=5.0, step=1.0, key="bt_slip",
+                                          help="5 bps = 0.05% adverse price on entry and exit (covers spread/fees).")
+            with s8:
+                bt_hold = st.number_input("Max holding days (0 = until SL/TP)", min_value=0, max_value=250,
+                                          value=0, step=1, key="bt_hold")
+            with s9:
+                st.write("")
+                st.caption(f"Starting capital: **${float(st.session_state.capital):,.0f}** (from sidebar) · "
+                           f"no leverage, one position per symbol at a time.")
+
+        if st.button("▶️ Run Backtest", type="primary", key="bt_run"):
+            if not bt_symbols:
+                st.error("Pick at least one symbol to backtest.")
+            else:
+                with st.spinner(f"Downloading {bt_period} daily candles for {len(bt_symbols)} symbols and simulating..."):
+                    try:
+                        bt_data = download_backtest_history(tuple(bt_symbols), bt_period)
+                        bt_settings = {
+                            "period": bt_period, "min_score": float(bt_min_score),
+                            "allow_shorts": bool(bt_shorts), "max_positions": int(bt_maxpos),
+                            "risk_per_trade_pct": float(bt_risk), "max_position_pct": float(bt_maxpct),
+                            "slippage_bps": float(bt_slip), "max_hold_bars": int(bt_hold),
+                        }
+                        bt_res = run_backtest(bt_data, bt_settings, float(st.session_state.capital))
+                        bt_res["requested"] = list(bt_symbols)
+                        st.session_state["bt_result"] = bt_res
+                    except Exception as e:
+                        st.error(f"Backtest error: {e}")
+
+        bt_res = st.session_state.get("bt_result")
+        if bt_res:
+            stats = bt_res.get("stats", {})
+            tr_df = bt_res.get("trades", pd.DataFrame())
+            eq_df = bt_res.get("equity", pd.DataFrame())
+            st.divider()
+            st.subheader(f"📊 Backtest Results — {bt_res.get('period', '')} · {len(bt_res.get('symbols', []))} symbols · "
+                         f"${bt_res.get('capital', 0):,.0f} start")
+            if bt_res.get("missing"):
+                st.caption(f"⚠️ Skipped (no usable history): {', '.join(bt_res['missing'])}")
+            bt_sym_names = ", ".join(bt_res.get("symbols", [])[:30])
+            st.caption(f"Tested: {bt_sym_names}")
+            if not bt_res.get("symbols"):
+                st.warning("No usable data for the selected symbols. Try a longer period or different tickers.")
+            else:
+                k1, k2, k3, k4, k5, k6 = st.columns(6)
+                with k1:
+                    st.metric("Final Equity", f"${stats.get('final_equity', 0):,.2f}",
+                              delta=f"{stats.get('total_return_pct', 0):+.2f}%")
+                with k2:
+                    st.metric("Buy & Hold (avg)", f"{bt_res.get('buy_hold_pct', 0):+.2f}%")
+                with k3:
+                    st.metric("Closed Trades", stats.get("n_trades", 0))
+                with k4:
+                    st.metric("Win Rate", f"{stats.get('win_rate', 0):.1f}%" if stats.get("n_trades") else "—")
+                with k5:
+                    pf = stats.get("profit_factor", 0.0)
+                    pf_txt = "∞" if pf == float("inf") else f"{pf:.2f}"
+                    st.metric("Profit Factor", pf_txt if stats.get("n_trades") else "—")
+                with k6:
+                    st.metric("Max Drawdown", f"{stats.get('max_dd_pct', 0):.2f}%")
+
+                l1, l2, l3, l4, l5, l6 = st.columns(6)
+                with l1:
+                    st.metric("Net P&L (all trades)", f"${stats.get('realized_pnl', 0):,.2f}")
+                with l2:
+                    st.metric("Avg Win", f"${stats.get('avg_win', 0):,.2f}")
+                with l3:
+                    st.metric("Avg Loss", f"${stats.get('avg_loss', 0):,.2f}")
+                with l4:
+                    st.metric("Expectancy / trade", f"${stats.get('expectancy', 0):,.2f}")
+                with l5:
+                    st.metric("Best / Worst", f"${stats.get('best', 0):,.2f} / ${stats.get('worst', 0):,.2f}")
+                with l6:
+                    er = stats.get("exit_reasons", {})
+                    st.metric("SL / TP exits", f"{er.get('STOP LOSS', 0)} / {er.get('TAKE PROFIT', 0)}")
+
+                st.markdown("**📈 Long vs Short breakdown**")
+                ls_rows = []
+                for side_label, key in (("LONG", "long"), ("SHORT", "short")):
+                    sd = stats.get(key, {})
+                    ls_rows.append({
+                        "Side": side_label, "Trades": sd.get("trades", 0),
+                        "Win Rate (%)": sd.get("win_rate", 0.0),
+                        "Total P&L ($)": sd.get("total_pnl", 0.0),
+                        "Avg P&L ($)": sd.get("avg_pnl", 0.0),
+                        "Best ($)": sd.get("best", 0.0),
+                        "Worst ($)": sd.get("worst", 0.0),
+                    })
+                st.dataframe(pd.DataFrame(ls_rows), use_container_width=True, hide_index=True)
+
+                if not eq_df.empty:
+                    fig_bt = make_subplots(
+                        rows=2, cols=1, shared_xaxes=True, row_heights=[0.7, 0.3],
+                        vertical_spacing=0.06, subplot_titles=("Strategy equity", "Drawdown (%)"),
+                    )
+                    fig_bt.add_trace(go.Scatter(
+                        x=eq_df["date"], y=eq_df["equity"], mode="lines", name="Strategy equity",
+                        line=dict(color="#4CAF50", width=2), fill="tozeroy", fillcolor="rgba(76,175,80,0.08)",
+                    ), row=1, col=1)
+                    fig_bt.add_hline(y=float(bt_res.get("capital", 0)), line_dash="dash",
+                                     line_color="gray", opacity=0.5, row=1, col=1)
+                    eq_vals = pd.to_numeric(eq_df["equity"], errors="coerce")
+                    dd_vals = (eq_vals / eq_vals.cummax() - 1.0) * 100.0
+                    fig_bt.add_trace(go.Scatter(
+                        x=eq_df["date"], y=dd_vals, mode="lines", name="Drawdown",
+                        line=dict(color="#ef5350", width=1.5), fill="tozeroy", fillcolor="rgba(239,83,80,0.15)",
+                    ), row=2, col=1)
+                    fig_bt.update_layout(
+                        template="plotly_dark", height=520, margin=dict(l=40, r=20, t=40, b=30),
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                    )
+                    st.plotly_chart(fig_bt, use_container_width=True)
+
+                if not tr_df.empty:
+                    st.markdown(f"**📋 Simulated Trades ({len(tr_df)})**")
+                    show = tr_df.copy()
+                    for col in ("entry_price", "exit_price", "pnl_usd", "pnl_pct", "score"):
+                        if col in show.columns:
+                            show[col] = pd.to_numeric(show[col], errors="coerce")
+                    show["Entry"] = show["entry_price"].map(lambda x: f"${x:,.4f}" if pd.notna(x) else "—")
+                    show["Exit"] = show["exit_price"].map(lambda x: f"${x:,.4f}" if pd.notna(x) else "—")
+                    show["P&L ($)"] = show["pnl_usd"].map(lambda x: f"${x:+,.2f}" if pd.notna(x) else "—")
+                    show["P&L (%)"] = show["pnl_pct"].map(lambda x: f"{x:+.2f}%" if pd.notna(x) else "—")
+                    show["Score"] = show["score"].map(lambda x: f"{x:+.2f}" if pd.notna(x) else "—")
+                    disp_cols = ["symbol", "side", "asset_class", "signal_date", "entry_date", "exit_date",
+                                 "Entry", "Exit", "exit_reason", "P&L ($)", "P&L (%)", "bars_held", "Score"]
+                    disp_cols = [c for c in disp_cols if c in show.columns]
+                    st.dataframe(
+                        show[disp_cols].rename(columns={
+                            "symbol": "Symbol", "side": "Side", "asset_class": "Class",
+                            "signal_date": "Signal Date", "entry_date": "Entry Date", "exit_date": "Exit Date",
+                            "exit_reason": "Exit Reason", "bars_held": "Bars Held",
+                        }).sort_values("Entry Date", ascending=False),
+                        use_container_width=True, hide_index=True, height=420,
+                    )
+                    st.download_button(
+                        "⬇️ Download backtest trades (CSV)",
+                        data=tr_df.to_csv(index=False),
+                        file_name=f"backtest_trades_{bt_res.get('period', '')}.csv",
+                        mime="text/csv", key="bt_dl_trades",
+                    )
+                    with st.expander("📊 Breakdown by symbol"):
+                        by_sym = tr_df.copy()
+                        by_sym["pnl_usd"] = pd.to_numeric(by_sym["pnl_usd"], errors="coerce").fillna(0.0)
+                        grp = by_sym.groupby("symbol").agg(
+                            trades=("pnl_usd", "count"),
+                            total_pnl=("pnl_usd", "sum"),
+                            win_rate=("pnl_usd", lambda s: (s > 0).mean() * 100.0),
+                        ).reset_index()
+                        grp["total_pnl"] = grp["total_pnl"].round(2)
+                        grp["win_rate"] = grp["win_rate"].round(1)
+                        st.dataframe(
+                            grp.rename(columns={"symbol": "Symbol", "trades": "Trades",
+                                                "total_pnl": "Total P&L ($)", "win_rate": "Win Rate (%)"})
+                            .sort_values("Total P&L ($)", ascending=False),
+                            use_container_width=True, hide_index=True,
+                        )
+                else:
+                    st.info("No trades were generated for these symbols/settings in this period. "
+                            "Try lowering Min |score|, enabling shorts, or a longer period.")
+
+                st.caption("⚠️ Backtest assumptions: daily candles, next-open fills, slippage/side, no leverage, "
+                           "SL assumed first when SL & TP are touched in the same bar, no dividends/funding/borrow costs. "
+                           "Past simulated performance does not guarantee future paper results.")
+
+    # ═══ TAB 4: PERFORMANCE ══════════════════════════════════════════
     with tab3:
         st.header("📈 Performance Dashboard")
 
@@ -2829,6 +3529,49 @@ def main():
                 ])
                 st.dataframe(open_disp, use_container_width=True, hide_index=True)
 
+        # ── Backup / Export / Restore ──
+        st.divider()
+        st.subheader("💾 Backup & Export")
+        st.caption("Streamlit Cloud wipes local files when the app sleeps or redeploys. Download a backup "
+                   "to keep your history, and restore it later on any machine.")
+        backup_payload = json.dumps(build_state_snapshot(), default=str, indent=2)
+        bcol1, bcol2, bcol3 = st.columns(3)
+        with bcol1:
+            st.download_button(
+                "⬇️ Closed trades (CSV)",
+                data=load_closed_trades().to_csv(index=False),
+                file_name=f"closed_trades_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv", key="dl_closed_csv",
+            )
+        with bcol2:
+            st.download_button(
+                "⬇️ Equity history (CSV)",
+                data=load_equity_history().to_csv(index=False),
+                file_name=f"equity_history_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv", key="dl_equity_csv",
+            )
+        with bcol3:
+            st.download_button(
+                "💾 Full backup (JSON)",
+                data=backup_payload,
+                file_name=f"paper_trader_backup_{datetime.now().strftime('%Y%m%d_%H%M')}.json",
+                mime="application/json", key="dl_backup_json",
+            )
+        with st.expander("♻️ Restore from backup"):
+            up = st.file_uploader("Upload a paper_trader_backup_*.json file", type=["json"], key="restore_backup")
+            if up is not None and st.button("Restore this backup", key="restore_btn"):
+                try:
+                    payload = json.loads(up.getvalue().decode("utf-8"))
+                    if restore_state_snapshot(payload):
+                        for _k in ("auto_state", "last_risk", "last_risk_input", "live_closed_notices"):
+                            st.session_state.pop(_k, None)
+                        st.success("Backup restored — reloading...")
+                        st.rerun()
+                    else:
+                        st.error("Invalid backup file — nothing was changed.")
+                except Exception as e:
+                    st.error(f"Could not read backup: {e}")
+
         # Clear button
         st.divider()
         if st.button("🗑️ Clear All Data"):
@@ -2844,7 +3587,7 @@ def main():
                     os.remove(AUTO_STATE_JSON)
                 except Exception:
                     pass
-            for _k in ("auto_state", "last_risk", "last_risk_input"):
+            for _k in ("auto_state", "last_risk", "last_risk_input", "bt_result"):
                 if _k in st.session_state:
                     del st.session_state[_k]
             st.success("All data cleared!")

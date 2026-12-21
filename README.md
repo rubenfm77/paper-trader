@@ -127,6 +127,8 @@ python worker.py --no-scan      # only manage exits, never open new trades
 - **Daily**: P&L per trade, equity curve, SL/TP tracking
 - **Monthly**: Return summary, peak equity
 - **Aggregate**: Win rate, profit factor, maximum drawdown
+- **Historical validation**: Strategy Backtest tab replays signals on past data with long/short breakdown, drawdown and trade-by-trade log
+- **Persistence**: CSV/JSON in `data/` + backup/restore in the History tab (Cloud filesystem is ephemeral)
 
 ---
 
@@ -163,15 +165,41 @@ python worker.py         # optional: always-on 24/7 execution (separate terminal
 
 ---
 
-## 📊 App Dashboard — 5 Main Tabs
+## 🧪 Strategy Backtest & Historical Review
+
+Want to know if the agent actually works before paying for any data/broker? The **🧪 Backtest** tab replays the
+**exact Auto-Pilot logic** on historical daily candles from Yahoo Finance — free, no account needed:
+
+- Uses the **same score formula** (`compute_score_series` is verified against the live analyst's `detect_patterns`),
+  the **same Risk Manager** SL/TP rules (2× ATR stop, 3× ATR target, R:R ≥ 1.2), same risk-based sizing and caps
+- **No lookahead**: signal at bar close → entry at **next bar open**; exits checked against each bar's High/Low
+- **Conservative**: if stop-loss and take-profit are both touched in the same bar, SL is assumed first
+- Configurable: universe/class + up to 30 symbols, period 6mo/1y/2y/5y, min score, long/short, risk %, max positions,
+  max % per position, slippage (bps/side), optional max holding days
+- Results: final equity vs buy & hold, win rate, profit factor, **Long vs Short breakdown**, max drawdown,
+  equity + drawdown chart, every simulated trade (signal date, entry/exit, reason, P&L, bars held) + CSV download,
+  breakdown by symbol
+
+**Live history** lives in the **📈 Performance** and **📋 History** tabs (`closed_trades.csv`, `equity_history.csv`).
+Because Streamlit Cloud wipes files when the app sleeps/redeploys, the **History** tab has **💾 Backup & Export**:
+download closed trades CSV, equity history CSV, or a **full JSON backup** (positions + history + settings) and
+**restore** it later on any machine.
+
+> Backtest assumptions: daily candles, next-open fills with slippage, no leverage, no dividends/funding/borrow costs.
+> Past simulated performance does not guarantee future paper results.
+
+---
+
+## 📊 App Dashboard — 6 Main Tabs
 
 | Tab | Description |
 |---|---|
 | 🤖 **Auto-Pilot** | Live real-time monitor (auto-refresh + SL/TP), autonomous cycles, settings & last cycle report |
 | 🔍 **Scanner** | Scan all assets or select specific symbols across every market |
 | 📊 **Analysis & Trade** | Interactive candlestick chart + indicators → Risk Manager evaluation → Execute paper trade |
+| 🧪 **Backtest** | Replay the exact strategy on historical data: long/short results, equity curve, win rate, drawdown |
 | 📈 **Performance** | Equity curve, monthly returns, win rate, performance by asset class, manual close |
-| 📋 **History** | Complete closed-trade log + open positions with P&L |
+| 📋 **History** | Complete closed-trade log + open positions with P&L + backup/export/restore |
 
 ---
 
