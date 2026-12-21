@@ -19,6 +19,28 @@
 
 ---
 
+## 🤖 Auto-Pilot — Fully Autonomous Paper Trading
+
+The **Auto-Pilot** tab lets the agents run the whole desk by themselves:
+
+```
+📡 Scan universe → 🔎 Score charts & patterns → ⚖️ Risk Manager validates
+      → 🟢 Trader opens LONG/SHORT paper trades (with SL + TP)
+      → 🔴 Trader auto-closes on STOP LOSS / TAKE PROFIT
+      → 📈 Portfolio Manager logs equity, daily & monthly returns
+```
+
+- **Auto-run**: runs automatically when due (configurable interval: 15 min → 24 h)
+- **Risk-based sizing**: risk % of equity per trade, max % per position, max open positions
+- **Automatic exits**: every cycle checks open positions against stop-loss & take-profit and closes them with a logged reason
+- **Short selling**: optional SHORT trades on strong SELL signals
+- **Full audit trail**: `closed_trades.csv` (entry, exit, reason, P&L) + `equity_history.csv` snapshots
+- **Performance tracking**: equity curve, daily P&L, monthly returns, win rate, profit factor, best/worst trade, performance by asset class
+
+> ⚠️ Streamlit Cloud has an ephemeral filesystem — data may reset when the app sleeps/redeploys.
+
+---
+
 ## 🏗️ Agent Architecture
 
 ```

@@ -27,6 +27,68 @@ PORTFOLIO_CSV = os.path.join(DATA_DIR, "portfolio.csv")
 POSITIONS_CSV = os.path.join(DATA_DIR, "positions.csv")
 TRADES_CSV = os.path.join(DATA_DIR, "trades.csv")
 ANALYSIS_LOG = os.path.join(DATA_DIR, "analysis_log.json")
+CLOSED_CSV = os.path.join(DATA_DIR, "closed_trades.csv")
+EQUITY_CSV = os.path.join(DATA_DIR, "equity_history.csv")
+AUTO_STATE_JSON = os.path.join(DATA_DIR, "auto_state.json")
+
+DEFAULT_AUTO_SETTINGS = {
+    "enabled": True,
+    "scope": "All asset classes",
+    "scan_limit": 60,
+    "min_score": 0.35,
+    "risk_per_trade_pct": 1.0,
+    "max_positions": 5,
+    "max_position_pct": 20.0,
+    "allow_shorts": True,
+    "interval_min": 60,
+    "last_run": None,
+    "last_report": None,
+}
+
+
+def load_auto_state() -> dict:
+    state = dict(DEFAULT_AUTO_SETTINGS)
+    try:
+        if os.path.exists(AUTO_STATE_JSON):
+            with open(AUTO_STATE_JSON, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, dict):
+                state.update(saved)
+    except Exception:
+        pass
+    return state
+
+
+def save_auto_state(state: dict):
+    ensure_dir()
+    try:
+        with open(AUTO_STATE_JSON, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, default=str)
+    except Exception:
+        pass
+
+
+def load_closed_trades() -> pd.DataFrame:
+    df = load_csv(CLOSED_CSV)
+    if df.empty:
+        return pd.DataFrame(columns=[
+            "symbol", "side", "asset_class", "entry_date", "exit_date", "entry_price",
+            "exit_price", "quantity", "stop_loss", "take_profit", "exit_reason",
+            "pnl_usd", "pnl_pct", "score",
+        ])
+    return df
+
+
+def load_equity_history() -> pd.DataFrame:
+    df = load_csv(EQUITY_CSV)
+    if df.empty:
+        return pd.DataFrame(columns=[
+            "timestamp", "date", "cash", "equity", "realized_pnl",
+            "unrealized_pnl", "num_positions",
+        ])
+    if "timestamp" in df.columns:
+        df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
+    return df
 
 
 def ensure_dir():
@@ -264,7 +326,7 @@ ASSET_CLASSES = {
     "ETFs": _ETFS,
 }
 
-ALL_SYMBOLS = [(s, cls) for cls, syms in ASSET_CLASSES.items() for s in syms]
+ALL_SYMBOLS = [(sym, cls) for cls, syms in ASSET_CLASSES.items() for sym, _name in syms]
 
 
 def fetch_ticker(symbol: str, period: str = "3mo") -> Optional[yf.Ticker]:
@@ -497,7 +559,10 @@ def analyze_history(hist: pd.DataFrame, symbol: str, asset_class: str, name: Opt
 
         overall_trend = sentiment_from_trend(hist)
 
-        raw_score = (bullish_count - bearish_count) / max(len(patterns), 1)
+        bull_strength = sum(float(p.get("strength", 0.5)) for p in patterns if p["signal"] in bull_signals)
+        bear_strength = sum(float(p.get("strength", 0.5)) for p in patterns if p["signal"] in bear_signals)
+        denom = max(bull_strength + bear_strength, 0.5)
+        raw_score = (bull_strength - bear_strength) / denom
         score = max(-1.0, min(1.0, raw_score))
 
         if score >= 0.5:
@@ -756,6 +821,286 @@ def update_portfolio_metrics(positions: list[Position]) -> dict:
     }
 
 
+# ─── Autonomous Trading Engine ──────────────────────────────────────────
+
+def fetch_latest_prices(symbols: list) -> dict:
+    """Fetch latest close prices for a list of symbols in batches."""
+    prices = {}
+    syms = [s for s in dict.fromkeys(symbols) if isinstance(s, str) and s]
+    for i in range(0, len(syms), 40):
+        chunk = syms[i:i + 40]
+        try:
+            data = yf.download(
+                tickers=chunk, period="5d", interval="1d", group_by="ticker",
+                threads=True, progress=False, auto_adjust=True,
+            )
+        except Exception:
+            data = None
+        if data is None or data.empty:
+            continue
+        for sym in chunk:
+            try:
+                if isinstance(data.columns, pd.MultiIndex):
+                    if sym in data.columns.get_level_values(0):
+                        closes = pd.to_numeric(data[sym]["Close"], errors="coerce").dropna()
+                        if len(closes):
+                            prices[sym] = float(closes.iloc[-1])
+                else:
+                    closes = pd.to_numeric(data["Close"], errors="coerce").dropna()
+                    if len(closes):
+                        prices[sym] = float(closes.iloc[-1])
+            except Exception:
+                continue
+    return prices
+
+
+def compute_equity(positions: list, capital: float, closed_df: Optional[pd.DataFrame] = None) -> dict:
+    """Compute realized / unrealized P&L, equity and free cash."""
+    if closed_df is None:
+        closed_df = load_closed_trades()
+    realized = 0.0
+    if closed_df is not None and not closed_df.empty and "pnl_usd" in closed_df.columns:
+        realized = float(pd.to_numeric(closed_df["pnl_usd"], errors="coerce").fillna(0).sum())
+    unrealized = sum(p.pnl for p in positions)
+    locked = sum(p.entry_price * p.quantity for p in positions)
+    return {
+        "capital": float(capital),
+        "realized": round(realized, 2),
+        "unrealized": round(unrealized, 2),
+        "equity": round(float(capital) + realized + unrealized, 2),
+        "cash": round(float(capital) + realized - locked, 2),
+    }
+
+
+def compute_position_size(equity: float, cash: float, entry_price: float, stop_price: float,
+                          risk_pct: float, max_position_pct: float) -> tuple:
+    """Risk-based position sizing. Returns (quantity, cost_usd)."""
+    if entry_price <= 0 or equity <= 0 or cash <= 0:
+        return 0.0, 0.0
+    stop_distance = abs(entry_price - stop_price)
+    if stop_distance <= 0:
+        stop_distance = entry_price * 0.03
+    risk_amount = equity * (float(risk_pct) / 100.0)
+    qty = risk_amount / stop_distance
+    cost = qty * entry_price
+    max_cost = equity * (float(max_position_pct) / 100.0)
+    cost = min(cost, max_cost, cash)
+    qty = cost / entry_price if entry_price > 0 else 0.0
+    return qty, cost
+
+
+def manage_open_positions(positions: list, price_map: dict) -> tuple:
+    """Check every open position against SL/TP. Returns (remaining, closed_records, logs)."""
+    remaining, closed, logs = [], [], []
+    for p in positions:
+        price = price_map.get(p.symbol)
+        if price is not None and price > 0:
+            p.current_price = float(price)
+        exit_reason = None
+        if p.side == "LONG":
+            if p.stop_loss is not None and p.stop_loss > 0 and p.current_price <= p.stop_loss:
+                exit_reason = "STOP LOSS"
+            elif p.take_profit is not None and p.take_profit > 0 and p.current_price >= p.take_profit:
+                exit_reason = "TAKE PROFIT"
+        else:
+            if p.stop_loss is not None and p.stop_loss > 0 and p.current_price >= p.stop_loss:
+                exit_reason = "STOP LOSS"
+            elif p.take_profit is not None and p.take_profit > 0 and p.current_price <= p.take_profit:
+                exit_reason = "TAKE PROFIT"
+
+        if exit_reason:
+            rec = {
+                "symbol": p.symbol,
+                "side": p.side,
+                "asset_class": (p.entry_reason.split("|")[0].strip() if p.entry_reason else ""),
+                "entry_date": p.date_entered,
+                "exit_date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "entry_price": p.entry_price,
+                "exit_price": p.current_price,
+                "quantity": p.quantity,
+                "stop_loss": p.stop_loss,
+                "take_profit": p.take_profit,
+                "exit_reason": exit_reason,
+                "pnl_usd": round(p.pnl, 2),
+                "pnl_pct": round(p.pnl_pct, 2),
+                "score": None,
+            }
+            closed.append(rec)
+            icon = "🟢" if p.pnl >= 0 else "🔴"
+            logs.append(
+                f"{icon} CLOSED {p.symbol} ({p.side}) — {exit_reason} @ ${p.current_price:,.4f} | "
+                f"P&L ${p.pnl:+,.2f} ({p.pnl_pct:+.2f}%)"
+            )
+        else:
+            remaining.append(p)
+    return remaining, closed, logs
+
+
+def auto_cycle(settings: dict, capital: float, progress_cb=None) -> dict:
+    """One full autonomous cycle: scan -> analyze -> validate -> trade -> manage exits."""
+    now = datetime.now()
+    settings = dict(settings)
+    capital = float(capital)
+
+    # 1) Choose scan universe
+    scope = settings.get("scope", "All asset classes")
+    if scope == "All asset classes":
+        targets = list(ALL_SYMBOLS)
+    else:
+        targets = [(sym, scope) for sym, _n in ASSET_CLASSES.get(scope, [])]
+    try:
+        limit = int(settings.get("scan_limit", 60))
+    except Exception:
+        limit = 60
+    if limit > 0:
+        targets = targets[:limit]
+
+    # 2) Scan markets (Scanner + Technical Analyst agents)
+    scan_results = batch_scan(targets, chunk_size=40, progress_cb=progress_cb)
+    price_map = {r["symbol"]: r["price"] for r in scan_results if not r.get("error") and r.get("price")}
+    analysis_map = {r["symbol"]: r for r in scan_results if not r.get("error")}
+
+    positions = load_positions()
+    closed_df = load_closed_trades()
+
+    # 3) Refresh prices for open positions not covered by the scan
+    missing = [p.symbol for p in positions if p.symbol not in price_map]
+    if missing:
+        price_map.update(fetch_latest_prices(missing))
+
+    # 4) Trader / Risk: manage open positions (stop-loss, take-profit)
+    positions, closed_records, logs = manage_open_positions(positions, price_map)
+    if closed_records:
+        closed_df = pd.concat([closed_df, pd.DataFrame(closed_records)], ignore_index=True)
+        save_csv(closed_df, CLOSED_CSV)
+
+    # 5) Analyst: pick new opportunities
+    eq = compute_equity(positions, capital, closed_df)
+    equity = eq["equity"]
+    cash = eq["cash"]
+    open_symbols = {p.symbol for p in positions}
+    try:
+        min_score = abs(float(settings.get("min_score", 0.35)))
+    except Exception:
+        min_score = 0.35
+    allow_shorts = bool(settings.get("allow_shorts", True))
+    try:
+        max_positions = int(settings.get("max_positions", 5))
+    except Exception:
+        max_positions = 5
+    risk_pct = float(settings.get("risk_per_trade_pct", 1.0))
+    max_pos_pct = float(settings.get("max_position_pct", 20.0))
+
+    candidates = []
+    for r in scan_results:
+        if r.get("error") or r["symbol"] in open_symbols:
+            continue
+        score = float(r.get("score", 0) or 0)
+        action = r.get("suggested_action", "HOLD")
+        if score >= min_score and action in ("BUY", "STRONG BUY"):
+            candidates.append(("BUY", score, r))
+        elif allow_shorts and score <= -min_score and action in ("SELL", "STRONG SELL"):
+            candidates.append(("SELL", score, r))
+    candidates.sort(key=lambda c: abs(c[1]), reverse=True)
+
+    opened, skipped = [], []
+    for action, score, r in candidates:
+        if len(positions) >= max_positions:
+            break
+        sym = r["symbol"]
+        if any(p.symbol == sym for p in positions):
+            continue
+        entry = float(r["price"])
+        if entry <= 0:
+            continue
+        proposal = {
+            "symbol": sym,
+            "action": action,
+            "entry_price": entry,
+            "price": entry,
+            "score": score,
+            "atr": r.get("atr") or 0,
+        }
+        risk_info = risk_manager(proposal)
+        if not risk_info.get("approved"):
+            skipped.append(f"{sym}: risk manager rejected ({'; '.join(risk_info.get('issues', []))})")
+            continue
+        recs = risk_info.get("recommendations", {})
+        sl = recs.get("stop_loss")
+        tp = recs.get("take_profit")
+        if not sl or not tp:
+            skipped.append(f"{sym}: no stop/target")
+            continue
+        rr = recs.get("risk_reward_ratio", 0)
+        try:
+            if float(rr) < 1.2:
+                skipped.append(f"{sym}: risk/reward {rr}R too low")
+                continue
+        except Exception:
+            pass
+
+        qty, cost = compute_position_size(equity, cash, entry, float(sl), risk_pct, max_pos_pct)
+        if qty <= 0 or cost < 10:
+            skipped.append(f"{sym}: position size too small / no cash")
+            continue
+
+        side = "LONG" if action == "BUY" else "SHORT"
+        patterns = r.get("patterns_detected") or []
+        setup = ", ".join(pt.get("pattern", "") for pt in patterns[:2]) if patterns else "Multi-signal"
+        new_pos = Position(
+            symbol=sym,
+            side=side,
+            entry_price=round(entry, 6),
+            quantity=round(qty, 8),
+            stop_loss=float(sl),
+            take_profit=float(tp),
+            current_price=entry,
+            date_entered=now.strftime("%Y-%m-%d %H:%M"),
+            entry_reason=f"{r.get('asset_class', 'N/A')} | Score: {score:.2f} | {setup}",
+        )
+        positions.append(new_pos)
+        cash -= cost
+        equity = capital + eq["realized"] + sum(p.pnl for p in positions)
+        opened.append({
+            "symbol": sym, "side": side, "entry": entry, "quantity": qty,
+            "cost_usd": round(cost, 2), "stop_loss": float(sl), "take_profit": float(tp),
+            "score": score, "rr": rr, "setup": setup, "asset_class": r.get("asset_class", ""),
+        })
+        logs.append(
+            f"🟢 OPENED {side} {sym} @ ${entry:,.4f} | size ${cost:,.2f} | "
+            f"SL ${float(sl):,.4f} | TP ${float(tp):,.4f} | score {score:+.2f}"
+        )
+
+    # 6) Persist
+    save_positions(positions)
+    eq = compute_equity(positions, capital, closed_df)
+    eq_rows = load_equity_history()
+    snapshot = {
+        "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "date": now.strftime("%Y-%m-%d"),
+        "cash": eq["cash"],
+        "equity": eq["equity"],
+        "realized_pnl": eq["realized"],
+        "unrealized_pnl": eq["unrealized"],
+        "num_positions": len(positions),
+    }
+    eq_rows = pd.concat([eq_rows, pd.DataFrame([snapshot])], ignore_index=True)
+    save_csv(eq_rows, EQUITY_CSV)
+
+    report = {
+        "run_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "scanned": len(scan_results),
+        "universe": len(targets),
+        "opened": opened,
+        "closed": closed_records,
+        "skipped": skipped[:25],
+        "logs": logs,
+        "equity": eq,
+        "positions": len(positions),
+    }
+    return report
+
+
 # ─── Plot helpers ───────────────────────────────────────────────────────
 
 def plot_chart(analysis: dict):
@@ -883,10 +1228,14 @@ def main():
         st.session_state.selected_symbol = None
     if "current_analysis" not in st.session_state:
         st.session_state.current_analysis = None
+    if "auto_state" not in st.session_state:
+        st.session_state.auto_state = load_auto_state()
+    if "autopilot" not in st.session_state:
+        st.session_state.autopilot = True
 
     st.title("🏭 Paper Trader — Agent Factory")
     st.caption(
-        "**Fictional paper trading** • Multi-agent system: Scanner → Analysts → Risk Manager → Trader • "
+        "**Fictional paper trading** • Autonomous multi-agent desk: Scanner → Analyst → Risk Manager → Trader → Portfolio Manager • "
         "Monitor performance daily & monthly"
     )
 
@@ -899,10 +1248,14 @@ def main():
 
         st.divider()
         st.subheader("📊 Portfolio")
-        perf = update_portfolio_metrics(st.session_state.positions)
-        st.metric("Total P&L", f"${perf['total_pnl']:,.2f}")
-        st.metric("Open Positions", perf["num_positions"])
-        st.metric("Win Rate", f"{perf['win_rate_pct']:.1f}%")
+        closed_now = load_closed_trades()
+        eq_now = compute_equity(st.session_state.positions, st.session_state.capital, closed_now)
+        st.metric("Equity", f"${eq_now['equity']:,.2f}",
+                  delta=f"{eq_now['equity'] - st.session_state.capital:+,.2f}")
+        st.metric("Realized P&L", f"${eq_now['realized']:,.2f}")
+        st.metric("Unrealized P&L", f"${eq_now['unrealized']:,.2f}")
+        st.metric("Open Positions", len(st.session_state.positions))
+        st.metric("Free Cash", f"${eq_now['cash']:,.2f}")
 
         st.divider()
         st.subheader("🏗️ Agents")
@@ -910,13 +1263,188 @@ def main():
         st.write("✅ **TechnicalAnalyst** — Charts, patterns, RSI, MACD")
         st.write("✅ **Fundamental Analyst** — Trend & sentiment check")
         st.write("✅ **RiskManager** — Validates every trade proposal")
-        st.write("✅ **TraderAgent** — Executes paper trades")
+        st.write("✅ **TraderAgent** — Executes paper trades + SL/TP exits")
         st.write("✅ **PortfolioManager** — Tracks daily/monthly metrics")
 
     # ─── Tabs ──────────────────────────────────────────────────────
-    tab1, tab2, tab3, tab4 = st.tabs([
-        "🔍 Scanner", "📊 Analysis & Trade", "📈 Performance", "📋 History"
+    tab_auto, tab1, tab2, tab3, tab4 = st.tabs([
+        "🤖 Auto-Pilot", "🔍 Scanner", "📊 Analysis & Trade", "📈 Performance", "📋 History"
     ])
+
+    # ═══ TAB 0: AUTO-PILOT ═════════════════════════════════════════
+    with tab_auto:
+        st.header("🤖 Auto-Pilot — Autonomous Agent Desk")
+        st.markdown(
+            "The agents do the work themselves: **Scanner** finds setups → **Analyst** scores charts & patterns → "
+            "**Risk Manager** validates SL/TP & position size → **Trader** opens paper trades → "
+            "**Portfolio Manager** auto-closes on stop-loss / take-profit and logs every result. "
+            "All money and trades are **fictional**."
+        )
+
+        auto_state = st.session_state.auto_state
+        with st.expander("⚙️ Auto-Pilot Settings", expanded=False):
+            c1, c2, c3 = st.columns(3)
+            scope_opts = ["All asset classes"] + list(ASSET_CLASSES.keys())
+            cur_scope = auto_state.get("scope", "All asset classes")
+            with c1:
+                scope = st.selectbox("Scan scope", scope_opts,
+                                     index=scope_opts.index(cur_scope) if cur_scope in scope_opts else 0)
+                limit_opts = [25, 50, 100, 200, 400, 1000]
+                cur_limit = int(auto_state.get("scan_limit", 60))
+                cur_limit = min(limit_opts, key=lambda x: abs(x - cur_limit))
+                scan_limit = st.select_slider("Max symbols per cycle", options=limit_opts, value=cur_limit)
+                min_score = st.slider("Min |score| to trade", 0.10, 0.90,
+                                      float(auto_state.get("min_score", 0.35)), 0.05)
+            with c2:
+                risk_pct = st.number_input("Risk per trade (% of equity)", min_value=0.1, max_value=10.0,
+                                           value=float(auto_state.get("risk_per_trade_pct", 1.0)), step=0.1)
+                max_positions = st.number_input("Max open positions", min_value=1, max_value=25,
+                                                value=int(auto_state.get("max_positions", 5)), step=1)
+                max_pos_pct = st.number_input("Max % equity per position", min_value=1.0, max_value=100.0,
+                                              value=float(auto_state.get("max_position_pct", 20.0)), step=1.0)
+            with c3:
+                allow_shorts = st.checkbox("Allow short selling (SELL signals)",
+                                           value=bool(auto_state.get("allow_shorts", True)))
+                enabled = st.checkbox("Auto-run when due", value=bool(auto_state.get("enabled", True)))
+                interval_opts = [15, 30, 60, 120, 240, 720, 1440]
+                cur_int = int(auto_state.get("interval_min", 60))
+                cur_int = min(interval_opts, key=lambda x: abs(x - cur_int))
+                interval_min = st.selectbox("Auto-run interval", interval_opts,
+                                            index=interval_opts.index(cur_int),
+                                            format_func=lambda m: f"{m} min" if m < 1440 else "24 h")
+
+        new_settings = dict(auto_state)
+        new_settings.update({
+            "scope": scope, "scan_limit": int(scan_limit), "min_score": float(min_score),
+            "risk_per_trade_pct": float(risk_pct), "max_positions": int(max_positions),
+            "max_position_pct": float(max_pos_pct), "allow_shorts": bool(allow_shorts),
+            "enabled": bool(enabled), "interval_min": int(interval_min),
+        })
+        st.session_state.auto_state = new_settings
+        settings_changed = {k: new_settings.get(k) for k in DEFAULT_AUTO_SETTINGS if k not in ("last_run", "last_report")} != \
+                           {k: auto_state.get(k) for k in DEFAULT_AUTO_SETTINGS if k not in ("last_run", "last_report")}
+        if settings_changed:
+            save_auto_state(new_settings)
+
+        # Is a run due?
+        last_run = new_settings.get("last_run")
+        due = False
+        if new_settings.get("enabled"):
+            if not last_run:
+                due = True
+            else:
+                try:
+                    last_dt = datetime.fromisoformat(str(last_run))
+                    due = (datetime.now() - last_dt) >= timedelta(minutes=int(new_settings["interval_min"]))
+                except Exception:
+                    due = True
+
+        b1, b2 = st.columns([1, 2])
+        with b1:
+            run_now = st.button("▶️ Run Agent Cycle Now", type="primary")
+        with b2:
+            if last_run:
+                if new_settings.get("enabled"):
+                    try:
+                        mins_left = max(0, int(new_settings["interval_min"] -
+                                               (datetime.now() - datetime.fromisoformat(str(last_run))).total_seconds() / 60))
+                        st.caption(f"Last cycle: **{last_run}** · next auto-run in ~{mins_left} min")
+                    except Exception:
+                        st.caption(f"Last cycle: **{last_run}**")
+                else:
+                    st.caption(f"Last cycle: **{last_run}** · auto-run off")
+
+        if run_now or due:
+            progress = st.progress(0, text="🤖 Agents are working...")
+
+            def _auto_cb(done, total):
+                progress.progress(min(done / max(total, 1), 1.0),
+                                  text=f"📡 Scanner: {done}/{total} symbols analyzed...")
+
+            with st.spinner("🤖 Auto-Pilot cycle running: scan → analyze → validate → trade → manage exits..."):
+                try:
+                    report = auto_cycle(new_settings, capital=float(st.session_state.capital), progress_cb=_auto_cb)
+                except Exception as e:
+                    report = None
+                    st.error(f"Cycle error: {e}")
+            progress.empty()
+            if report:
+                st.session_state.positions = load_positions()
+                new_settings["last_run"] = report["run_at"]
+                new_settings["last_report"] = report
+                save_auto_state(new_settings)
+                st.session_state.auto_state = new_settings
+                st.success(f"✅ Cycle finished — {report['scanned']} symbols scanned, "
+                           f"{len(report['opened'])} opened, {len(report['closed'])} closed")
+                if report["opened"] or report["closed"]:
+                    st.balloons()
+
+        # ── Last report ──
+        rep = st.session_state.auto_state.get("last_report")
+        if rep:
+            st.divider()
+            st.subheader(f"📋 Last Cycle Report — {rep.get('run_at', '')}")
+            eq = rep.get("equity", {})
+            r1, r2, r3, r4, r5 = st.columns(5)
+            with r1:
+                st.metric("Equity", f"${eq.get('equity', 0):,.2f}")
+            with r2:
+                st.metric("Realized", f"${eq.get('realized', 0):,.2f}")
+            with r3:
+                st.metric("Unrealized", f"${eq.get('unrealized', 0):,.2f}")
+            with r4:
+                st.metric("Cash", f"${eq.get('cash', 0):,.2f}")
+            with r5:
+                st.metric("Scanned", f"{rep.get('scanned', 0)} / {rep.get('universe', 0)}")
+
+            if rep.get("logs"):
+                st.markdown("**Agent activity log**")
+                for line in rep["logs"]:
+                    st.markdown(f"- {line}")
+            else:
+                st.info("No trades triggered this cycle — agents found no setups meeting the thresholds.")
+
+            if rep.get("opened"):
+                st.markdown("**🟢 Opened this cycle**")
+                op_df = pd.DataFrame(rep["opened"]).rename(columns={
+                    "symbol": "Symbol", "side": "Side", "entry": "Entry", "quantity": "Qty",
+                    "cost_usd": "Size ($)", "stop_loss": "Stop Loss", "take_profit": "Take Profit",
+                    "score": "Score", "rr": "R:R", "setup": "Setup", "asset_class": "Class",
+                })
+                st.dataframe(op_df, use_container_width=True, hide_index=True)
+
+            if rep.get("closed"):
+                st.markdown("**🔴 Closed this cycle**")
+                cl_df = pd.DataFrame(rep["closed"]).rename(columns={
+                    "symbol": "Symbol", "side": "Side", "entry_date": "Entered", "exit_date": "Exited",
+                    "entry_price": "Entry", "exit_price": "Exit", "quantity": "Qty",
+                    "exit_reason": "Reason", "pnl_usd": "P&L ($)", "pnl_pct": "P&L (%)",
+                })
+                st.dataframe(cl_df, use_container_width=True, hide_index=True)
+
+            if rep.get("skipped"):
+                with st.expander(f"⏭️ Skipped candidates ({len(rep['skipped'])})"):
+                    for s in rep["skipped"]:
+                        st.write(f"- {s}")
+        else:
+            st.info("No cycle has run yet. Click **▶️ Run Agent Cycle Now** — or wait, auto-run is on by default.")
+
+        # ── Live open positions managed by the desk ──
+        if st.session_state.positions:
+            st.divider()
+            st.subheader("📌 Positions under management")
+            live_df = pd.DataFrame([
+                {
+                    "Symbol": p.symbol, "Side": p.side, "Entry": f"${p.entry_price:,.4f}",
+                    "Now": f"${p.current_price:,.4f}", "P&L ($)": f"${p.pnl:+,.2f}",
+                    "P&L (%)": f"{p.pnl_pct:+.2f}%",
+                    "Stop Loss": f"${p.stop_loss:,.4f}" if p.stop_loss else "—",
+                    "Take Profit": f"${p.take_profit:,.4f}" if p.take_profit else "—",
+                    "Entered": p.date_entered,
+                }
+                for p in st.session_state.positions
+            ])
+            st.dataframe(live_df, use_container_width=True, hide_index=True)
 
     # ═══ TAB 1: SCANNER ════════════════════════════════════════════
     with tab1:
@@ -1040,11 +1568,18 @@ def main():
 
                 # Top metrics
                 m1, m2, m3, m4, m5 = st.columns(5)
-                with m1: st.metric("Price", f"${analysis['price']:,.4f}")
-                with m2: st.metric("Daily Change", f"{analysis['daily_change_pct']:+.2f}%")
-                with m3: st.metric("RSI", f"{analysis['rsi']}") if analysis.get('rsi') else st.metric("RSI", "—")
-                with m4: st.metric("Score", f"{analysis['score']:.2f}")
-                with m5: st.metric("Suggested Action", analysis["suggested_action"])
+                rsi_val = analysis.get("rsi")
+                rsi_display = f"{rsi_val:.1f}" if isinstance(rsi_val, (int, float)) else "—"
+                with m1:
+                    st.metric("Price", f"${analysis['price']:,.4f}")
+                with m2:
+                    st.metric("Daily Change", f"{analysis['daily_change_pct']:+.2f}%")
+                with m3:
+                    st.metric("RSI", rsi_display)
+                with m4:
+                    st.metric("Score", f"{analysis['score']:.2f}")
+                with m5:
+                    st.metric("Suggested Action", analysis["suggested_action"])
 
                 # Trend badge
                 color = "green" if "Uptrend" in analysis["trend"] else ("red" if "Downtrend" in analysis["trend"] else "blue")
@@ -1190,122 +1725,225 @@ def main():
     with tab3:
         st.header("📈 Performance Dashboard")
 
-        perf = update_portfolio_metrics(st.session_state.positions)
+        capital = float(st.session_state.capital)
+        closed_df = load_closed_trades()
+        eq = compute_equity(st.session_state.positions, capital, closed_df)
+        eq_hist = load_equity_history()
+
+        # Closed-trade statistics
+        n_closed = len(closed_df)
+        if n_closed:
+            pnl_series = pd.to_numeric(closed_df["pnl_usd"], errors="coerce").fillna(0)
+            wins = pnl_series[pnl_series > 0]
+            losses = pnl_series[pnl_series <= 0]
+            win_rate = (len(wins) / n_closed) * 100
+            avg_win = float(wins.mean()) if len(wins) else 0.0
+            avg_loss = float(abs(losses.mean())) if len(losses) else 0.0
+            gross_win = float(wins.sum())
+            gross_loss = float(abs(losses.sum()))
+            profit_factor = (gross_win / gross_loss) if gross_loss > 0 else (float("inf") if gross_win > 0 else 0.0)
+            best_trade = float(pnl_series.max())
+            worst_trade = float(pnl_series.min())
+        else:
+            win_rate = avg_win = avg_loss = gross_win = gross_loss = best_trade = worst_trade = 0.0
+            profit_factor = 0.0
 
         m1, m2, m3, m4, m5, m6 = st.columns(6)
-        with m1: st.metric("Capital", f"${st.session_state.capital:,.0f}")
-        with m2: st.metric("Total P&L", f"${perf['total_pnl']:,.2f}", delta=perf["total_pnl"])
-        with m3: st.metric("Positions", perf["num_positions"])
-        with m4: st.metric("Win Rate", f"{perf['win_rate_pct']:.1f}%")
-        with m5: st.metric("Avg Win", f"${perf['avg_win_usd']:,.2f}")
-        with m6: st.metric("Max DD", f"-${perf['max_drawdown_usd']:,.2f}")
+        with m1:
+            st.metric("Equity", f"${eq['equity']:,.2f}", delta=round(eq["equity"] - capital, 2))
+        with m2:
+            st.metric("Realized P&L", f"${eq['realized']:,.2f}")
+        with m3:
+            st.metric("Unrealized P&L", f"${eq['unrealized']:,.2f}")
+        with m4:
+            st.metric("Win Rate", f"{win_rate:.1f}%" if n_closed else "—")
+        with m5:
+            pf_txt = "∞" if profit_factor == float("inf") else f"{profit_factor:.2f}"
+            st.metric("Profit Factor", pf_txt if n_closed else "—")
+        with m6:
+            st.metric("Free Cash", f"${eq['cash']:,.2f}")
 
-        # Open positions table
-        if st.session_state.positions:
-            st.subheader("Open Positions")
-            pos_rows = []
-            for i, p in enumerate(st.session_state.positions):
-                color = "green" if p.pnl >= 0 else "red"
-                delta_val = p.pnl
-                st.metric(
-                    f"{p.symbol} ({p.side})",
-                    f"${p.current_price:.4f}",
-                    delta=f"${p.pnl:+,.2f} ({p.pnl_pct:+.1f}%)" if p.pnl != 0 else "Entry",
-                    delta_color="normal"
-                )
+        c1, c2, c3, c4 = st.columns(4)
+        with c1:
+            st.metric("Closed Trades", n_closed)
+        with c2:
+            st.metric("Avg Win", f"${avg_win:,.2f}")
+        with c3:
+            st.metric("Avg Loss", f"${avg_loss:,.2f}")
+        with c4:
+            st.metric("Best / Worst", f"${best_trade:,.2f} / ${worst_trade:,.2f}")
 
-                # Show SL/TP
-                sl_info = []
-                if p.stop_loss:
-                    sl_info.append(f"SL: ${p.stop_loss:.2f}")
-                if p.take_profit:
-                    sl_info.append(f"TP: ${p.take_profit:.2f}")
-                if sl_info:
-                    st.caption(" | ".join(sl_info))
+        st.divider()
 
-            # Open positions table
-            pos_df = pd.DataFrame([
-                {
-                    "Symbol": p.symbol, "Side": p.side, "Entry": f"${p.entry_price:.4f}",
-                    "Current": f"${p.current_price:.4f}", "P&L ($)": f"${p.pnl:+,.2f}",
-                    "P&L (%)": f"{p.pnl_pct:+.1f}%", "SL": f"${p.stop_loss:.2f}" if p.stop_loss else "—",
-                    "TP": f"${p.take_profit:.2f}" if p.take_profit else "—",
-                }
-                for p in st.session_state.positions
-            ])
-            st.dataframe(pos_df, use_container_width=True, hide_index=True)
-
-            # Performance chart
-            eq_df = compute_performance_history(st.session_state.positions, load_trades())
-            if not eq_df.empty:
+        # ── Equity curve from snapshots ──
+        if not eq_hist.empty and "equity" in eq_hist.columns:
+            eh = eq_hist.copy()
+            eh["equity"] = pd.to_numeric(eh["equity"], errors="coerce")
+            eh["timestamp"] = pd.to_datetime(eh["timestamp"], errors="coerce")
+            eh = eh.dropna(subset=["equity"])
+            if not eh.empty:
                 st.subheader("Equity Curve")
                 fig_eq = go.Figure()
-                fig_eq.add_trace(go.Scatter(x=eq_df["date"], y=eq_df["equity_usd"], mode="lines+markers",
-                                            name="Equity", line=dict(color="#4CAF50", width=2)))
-                if not eq_df["cumulative_pnl_usd"].empty:
-                    fig_eq.add_hline(y=st.session_state.capital, line_dash="dash", line_color="gray", opacity=0.5)
-                fig_eq.update_layout(template="plotly_dark", height=400, xaxis_title="Date", yaxis_title="Equity ($)")
+                fig_eq.add_trace(go.Scatter(
+                    x=eh["timestamp"], y=eh["equity"], mode="lines+markers",
+                    name="Equity", line=dict(color="#4CAF50", width=2),
+                    fill="tozeroy", fillcolor="rgba(76,175,80,0.08)",
+                ))
+                fig_eq.add_hline(y=capital, line_dash="dash", line_color="gray", opacity=0.5,
+                                 annotation_text="Starting capital")
+                fig_eq.update_layout(template="plotly_dark", height=380,
+                                     xaxis_title="Time", yaxis_title="Equity ($)",
+                                     margin=dict(l=40, r=20, t=20, b=40))
                 st.plotly_chart(fig_eq, use_container_width=True)
 
-            # Monthly summary
-            if not eq_df.empty:
-                eq_df["year_month"] = pd.to_datetime(eq_df["date"]).dt.to_period("M")
-                monthly = eq_df.groupby("year_month").agg(
-                    start_pnl=("cumulative_pnl_usd", "first"),
-                    end_pnl=("cumulative_pnl_usd", "last"),
-                    peak_equity=("equity_usd", "max"),
-                ).reset_index()
-                monthly["monthly_return"] = monthly["end_pnl"] - monthly["start_pnl"]
-
-                st.subheader("Monthly Performance")
-                if not monthly.empty:
-                    mo_df = pd.DataFrame(monthly).rename(columns={
-                        "year_month": "Month", "monthly_return": "Return ($)",
-                        "peak_equity": "Peak Equity ($)"
-                    })
-                    mo_df["Month"] = mo_df["Month"].astype(str)
-                    st.dataframe(mo_df, use_container_width=True, hide_index=True)
-
+                # Daily performance (last snapshot per day)
+                eh["date_only"] = eh["timestamp"].dt.strftime("%Y-%m-%d")
+                daily = eh.sort_values("timestamp").groupby("date_only").agg(
+                    equity=("equity", "last"),
+                    cash=("cash", "last"),
+                    realized_pnl=("realized_pnl", "last"),
+                    num_positions=("num_positions", "last"),
+                    cycles=("equity", "count"),
+                ).reset_index().rename(columns={"date_only": "Date"})
+                daily["Daily P&L ($)"] = daily["equity"].diff().fillna(daily["equity"].iloc[0] - capital)
+                daily["Daily Return (%)"] = (daily["equity"].pct_change() * 100).fillna(
+                    (daily["equity"].iloc[0] - capital) / capital * 100 if capital else 0.0
+                ).round(2)
+                daily["Equity"] = daily["equity"].round(2)
+                daily["Realized P&L"] = daily["realized_pnl"].round(2)
+                d1, d2 = st.columns(2)
+                with d1:
+                    st.subheader("📅 Daily Performance")
+                    st.dataframe(
+                        daily[["Date", "Equity", "Daily P&L ($)", "Daily Return (%)", "Realized P&L", "num_positions"]]
+                        .rename(columns={"num_positions": "Positions"}),
+                        use_container_width=True, hide_index=True,
+                    )
+                with d2:
+                    st.subheader("🗓️ Monthly Performance")
+                    daily["Month"] = daily["Date"].str[:7]
+                    monthly = daily.groupby("Month").agg(
+                        start_equity=("equity", "first"),
+                        end_equity=("equity", "last"),
+                        peak_equity=("equity", "max"),
+                    ).reset_index()
+                    # subtract the day's own P&L to get the month start baseline
+                    first_pnl = daily.groupby("Month")["Daily P&L ($)"].first().reset_index()
+                    monthly = monthly.merge(first_pnl, on="Month")
+                    monthly["Month Return ($)"] = (monthly["end_equity"] - (monthly["start_equity"] - monthly["Daily P&L ($)"])).round(2)
+                    monthly["Month Return (%)"] = ((monthly["Month Return ($)"] /
+                                                   (monthly["start_equity"] - monthly["Daily P&L ($)"]).replace(0, float("nan"))) * 100).round(2)
+                    monthly["Peak Equity"] = monthly["peak_equity"].round(2)
+                    monthly["End Equity"] = monthly["end_equity"].round(2)
+                    st.dataframe(
+                        monthly[["Month", "End Equity", "Month Return ($)", "Month Return (%)", "Peak Equity"]],
+                        use_container_width=True, hide_index=True,
+                    )
         else:
-            st.info("No open positions yet. Execute trades from the **Analysis & Trade** tab.")
+            st.info("No equity snapshots yet. Run an Auto-Pilot cycle to start tracking performance.")
+
+        # ── Closed trades breakdown by asset class ──
+        if n_closed and "asset_class" in closed_df.columns:
+            st.subheader("📊 Performance by Asset Class")
+            by_class = closed_df.copy()
+            by_class["pnl_usd"] = pd.to_numeric(by_class["pnl_usd"], errors="coerce").fillna(0)
+            grp = by_class.groupby("asset_class").agg(
+                trades=("pnl_usd", "count"),
+                total_pnl=("pnl_usd", "sum"),
+                win_rate=("pnl_usd", lambda s: (s > 0).mean() * 100),
+            ).reset_index()
+            grp["total_pnl"] = grp["total_pnl"].round(2)
+            grp["win_rate"] = grp["win_rate"].round(1)
+            st.dataframe(
+                grp.rename(columns={"asset_class": "Asset Class", "trades": "Trades",
+                                    "total_pnl": "Total P&L ($)", "win_rate": "Win Rate (%)"}),
+                use_container_width=True, hide_index=True,
+            )
+
+        # ── Close a position manually ──
+        if st.session_state.positions:
+            st.divider()
+            st.subheader("✋ Manual Close")
+            mc1, mc2 = st.columns([2, 1])
+            with mc1:
+                close_sym = st.selectbox("Position to close at current price",
+                                         [f"{p.symbol} ({p.side})" for p in st.session_state.positions])
+            with mc2:
+                st.write("")
+                if st.button("Close position now"):
+                    idx = [f"{p.symbol} ({p.side})" for p in st.session_state.positions].index(close_sym)
+                    p = st.session_state.positions[idx]
+                    rec = {
+                        "symbol": p.symbol, "side": p.side,
+                        "asset_class": (p.entry_reason.split("|")[0].strip() if p.entry_reason else ""),
+                        "entry_date": p.date_entered, "exit_date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                        "entry_price": p.entry_price, "exit_price": p.current_price, "quantity": p.quantity,
+                        "stop_loss": p.stop_loss, "take_profit": p.take_profit,
+                        "exit_reason": "MANUAL CLOSE", "pnl_usd": round(p.pnl, 2),
+                        "pnl_pct": round(p.pnl_pct, 2), "score": None,
+                    }
+                    cd = load_closed_trades()
+                    cd = pd.concat([cd, pd.DataFrame([rec])], ignore_index=True)
+                    save_csv(cd, CLOSED_CSV)
+                    st.session_state.positions.pop(idx)
+                    save_positions(st.session_state.positions)
+                    st.success(f"Closed {p.symbol} — P&L ${p.pnl:+,.2f}")
+                    st.rerun()
 
     # ═══ TAB 4: TRADE HISTORY ═════════════════════════════════════
     with tab4:
         st.header("📋 Trade History")
 
-        trades_df = load_trades()
-        if trades_df.empty and not st.session_state.positions:
-            st.info("No trades yet. Start scanning from the Scanner tab.")
+        closed_df = load_closed_trades()
+        if closed_df.empty and not st.session_state.positions:
+            st.info("No trades yet. Run an **Auto-Pilot** cycle or execute a trade from the Analysis tab.")
         else:
-            all_trades = []
+            if not closed_df.empty:
+                st.subheader(f"✅ Closed Trades ({len(closed_df)})")
+                hist = closed_df.copy()
+                for col in ("pnl_usd", "pnl_pct", "entry_price", "exit_price", "quantity",
+                            "stop_loss", "take_profit"):
+                    if col in hist.columns:
+                        hist[col] = pd.to_numeric(hist[col], errors="coerce")
+                def _col(name, default=""):
+                    return hist[name] if name in hist.columns else pd.Series([default] * len(hist))
 
-            for p in st.session_state.positions:
-                all_trades.append({
-                    "Symbol": p.symbol,
-                    "Side": p.side,
-                    "Date Entered": p.date_entered,
-                    "Entry Price": f"${p.entry_price:.4f}",
-                    "Current Price": f"${p.current_price:.4f}",
-                    "P&L ($)": f"${p.pnl:+,.2f}",
-                    "P&L (%)": f"{p.pnl_pct:+.1f}%",
-                    "Status": "OPEN",
+                def _money(series, fmt):
+                    s = pd.to_numeric(series, errors="coerce")
+                    return s.map(lambda x: fmt.format(x) if pd.notna(x) else "—")
+
+                disp = pd.DataFrame({
+                    "Symbol": _col("symbol"),
+                    "Side": _col("side"),
+                    "Class": _col("asset_class"),
+                    "Entered": _col("entry_date").astype(str),
+                    "Exited": _col("exit_date").astype(str),
+                    "Entry": _money(_col("entry_price", 0), "${:,.4f}"),
+                    "Exit": _money(_col("exit_price", 0), "${:,.4f}"),
+                    "Qty": _money(_col("quantity", 0), "{:,.6f}"),
+                    "Reason": _col("exit_reason"),
+                    "P&L ($)": _money(_col("pnl_usd", 0), "${:+,.2f}"),
+                    "P&L (%)": _money(_col("pnl_pct", 0), "{:+.2f}%"),
                 })
+                disp = disp.sort_values("Exited", ascending=False)
+                st.dataframe(disp, use_container_width=True, hide_index=True)
 
-            for _, row in trades_df.iterrows():
-                all_trades.append({
-                    "Symbol": row.get("symbol", ""),
-                    "Side": row.get("side", ""),
-                    "Date Entered": str(row.get("date_entered", row.get("date", ""))),
-                    "Entry Price": f"${row.get('entry_price', 0):.4f}",
-                    "Current Price": f"${row.get('current_price', 0):.4f}",
-                    "P&L ($)": f"${row.get('pnl_usd', 0):,.2f}",
-                    "P&L (%)": f"{row.get('pnl_pct', 0):+.1f}%",
-                    "Status": "CLOSED",
-                })
-
-            if all_trades:
-                hist_df = pd.DataFrame(all_trades)
-                st.dataframe(hist_df, use_container_width=True, hide_index=True)
+            if st.session_state.positions:
+                st.subheader(f"📌 Open Positions ({len(st.session_state.positions)})")
+                open_disp = pd.DataFrame([
+                    {
+                        "Symbol": p.symbol, "Side": p.side, "Entered": p.date_entered,
+                        "Entry": f"${p.entry_price:,.4f}", "Current": f"${p.current_price:,.4f}",
+                        "Qty": f"{p.quantity:,.6f}", "P&L ($)": f"${p.pnl:+,.2f}",
+                        "P&L (%)": f"{p.pnl_pct:+.2f}%",
+                        "Stop Loss": f"${p.stop_loss:,.4f}" if p.stop_loss else "—",
+                        "Take Profit": f"${p.take_profit:,.4f}" if p.take_profit else "—",
+                        "Reason / Setup": p.entry_reason,
+                        "Status": "OPEN",
+                    }
+                    for p in st.session_state.positions
+                ])
+                st.dataframe(open_disp, use_container_width=True, hide_index=True)
 
         # Clear button
         st.divider()
@@ -1315,6 +1953,16 @@ def main():
             save_csv(pd.DataFrame(), TRADES_CSV)
             save_csv(pd.DataFrame(), PORTFOLIO_CSV)
             save_csv(pd.DataFrame(), POSITIONS_CSV)
+            save_csv(pd.DataFrame(), CLOSED_CSV)
+            save_csv(pd.DataFrame(), EQUITY_CSV)
+            if os.path.exists(AUTO_STATE_JSON):
+                try:
+                    os.remove(AUTO_STATE_JSON)
+                except Exception:
+                    pass
+            for _k in ("auto_state", "last_risk", "last_risk_input"):
+                if _k in st.session_state:
+                    del st.session_state[_k]
             st.success("All data cleared!")
             st.rerun()
 
