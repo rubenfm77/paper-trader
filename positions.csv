@@ -1,0 +1,6 @@
+symbol,side,entry_price,quantity,stop_loss,take_profit,current_price,date_entered,entry_reason
+MMM,LONG,185.24,10.79680415,176.8472,197.8292,185.24,2026-12-21 21:07,Stocks | Score: 1.00 | Price Above MA50
+AZO,SHORT,2931.48,0.48182183,3139.0256,2620.1616,2931.48,2026-12-21 21:07,Stocks | Score: -1.00 | Price Below MA50
+GE,LONG,349.18,5.23286238,330.07,377.845,349.18,2026-12-21 21:07,"Stocks | Score: 1.00 | MACD Bullish Cross, Price Above MA50"
+MCHP,SHORT,64.93,15.55548642,71.3586,55.2871,64.93,2026-12-21 21:07,Stocks | Score: -1.00 | Price Below MA50
+PM,SHORT,180.68,11.06929378,189.45,167.525,180.68,2026-12-21 21:07,Stocks | Score: -1.00 | Price Below MA50
