@@ -13,6 +13,10 @@
   <strong>🔍 Scan → 🧠 Analyze → ⚖️ Risk-Check → 🤖 Execute → 📈 Track</strong>
 </p>
 
+<p align="center">
+  <a href="https://paper-trader-nbfcgv6ehswpfjhbzhejuq.streamlit.app/"><img src="https://img.shields.io/badge/🚀_LIVE_DEMO-Streamlit_Cloud-FF4B4B?style=for-the-badge" /></a>
+</p>
+
 ---
 
 ## 🏗️ Agent Architecture

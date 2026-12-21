@@ -673,7 +673,8 @@ def main():
     # ─── Sidebar: capital & settings ────────────────────────────────
     with st.sidebar:
         st.header("⚙️ Settings")
-        new_capital = st.number_input("Fictional Capital ($)", min_value=100, value=st.session_state.capital, step=100)
+        old_val = float(st.session_state.get("capital", 10000.0))
+        new_capital = st.number_input("Fictional Capital ($)", min_value=100.0, value=old_val, step=100.0)
         st.session_state.capital = new_capital
 
         st.divider()
@@ -814,7 +815,7 @@ def main():
                     )
 
                     amount_usd = st.number_input(
-                        "Position Size ($)", min_value=10, value=500, step=50
+                        "Position Size ($)", min_value=10.0, value=500.0, step=50.0
                     )
 
                     sl_override = st.text_input("Stop Loss Override ($, leave blank for auto)")
