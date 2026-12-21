@@ -1,0 +1,107 @@
+## 📦 Deploy Steps (do these in your terminal)
+
+### 1. Initialize Git & Push to GitHub
+
+```powershell
+cd "D:\Users\levod\Downloads\TEMP\paper-trader"
+git init
+git add -A
+git commit -m "Initial Paper Trader — Multi-Agent Trading Desk"
+git branch -M main
+gh repo create paper-trader --public  # or --private
+git push -u origin main
+```
+
+**OR manually**: Go to https://github.com/new → create repo `paper-trader` → follow the push instructions.
+
+### 2. Run Locally (test before deploying)
+
+```powershell
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+### 3. Deploy to Streamlit Cloud (FREE — goes live on the internet)
+
+1. Go to https://share.streamlit.io
+2. Click **"New App"** → Connect your GitHub account
+3. Select your `paper-trader` repo
+4. Settings:
+   - **Main file path**: `app.py`
+   - **Branch**: `main`
+5. Click **Deploy** 🎉
+
+Your app will be live at something like: `https://paper-trader.streamlit.app`
+
+---
+
+## 🏗️ What You Built — Full Agent Architecture
+
+```
+                          ┌─────────────────┐
+                          │  Market Scanner  │
+                          │  (Agent #1)      │
+                          │                  │
+                          │ Scans:           │
+                          │ • Stocks          │
+                          │ • Crypto          │
+                          │ • Commodities     │
+                          │ • ETFs            │
+                          └────┬─────────────┘
+                               │ feeds data
+                   ┌───────────▼──────────────┐
+                   │   Technical Analyst       │◄── Agent #2
+                   │                           │
+                   │ Detects:                  │
+                   │ • RSI overbought/oversold │
+                   │ • MACD crossovers         │
+                   │ • Golden/Death Crosses    │
+                   │ • Bollinger Band squeeze  │
+                   │ • Engulfing & Doji candles│
+                   │ • Volume spikes           │
+                   └────┬───────────┐          │
+                        │           │          │
+              ┌─────────▼──┐  ┌────▼─────┐    │
+              │Fundamental │  │ Sentiment│    │◄── Agent #3
+              │ Analyst    │  │ Check    │    │
+              └────────┬───┘  └──────────┘    │
+                       │ all analysis results  │
+            ┌──────────▼──────────────┐        │
+            │   Risk Manager          │◄── Agent #4
+            │                         │
+            │ Validates:              │
+            │ • SL/TP via ATR         │
+            │ • Min 1.5R reward       │
+            │ • Confidence scoring    │
+            │ • Position sizing       │
+            └────┬─────────────────┘  │
+                 │ approved trades     │
+      ┌──────────▼──────┐   ┌─────────▼──────────┐
+      │  Trader Agent   │──▶│ Portfolio Manager  │◄── Agent #5
+      │ (Paper Trade)   │   │                    │
+      │                  │   │ Monitors:          │
+      │ Executes:        │   │ • Daily P&L        │
+      │ • LONG/SHORT     │   │ • Monthly returns  │
+      │ • With SL/TP     │   │ • Equity curve     │
+      │ • Fictional $10K │   │ • Win rate         │
+      └──────────────────┘   │ • Profit factor    │
+                               │ • Max drawdown     │
+                               └────────────────────┘
+```
+
+### 6 Tabs in the App:
+
+| Tab | Function |
+|---|---|
+| **🔍 Scanner** | Scan all assets or select specific ones |
+| **📊 Analysis & Trade** | Interactive chart + Risk Manager evaluation + Trade execution |
+| **📈 Performance** | Equity curve, monthly returns, win rate, live position tracker |
+| **📋 History** | Complete trade log with P&L |
+| *(Sidebar)* | Portfolio summary + capital settings |
+
+### Key Numbers to Track:
+- **Score**: -1.0 (strong sell) → +1.0 (strong buy), computed from pattern signals
+- **Win Rate**: % of winning trades vs total
+- **Profit Factor**: gross wins / gross losses
+- **Max Drawdown**: Largest peak-to-trough decline
+- **Risk/Reward**: Every trade validated for ≥1.5R minimum
