@@ -37,7 +37,40 @@ The **Auto-Pilot** tab lets the agents run the whole desk by themselves:
 - **Full audit trail**: `closed_trades.csv` (entry, exit, reason, P&L) + `equity_history.csv` snapshots
 - **Performance tracking**: equity curve, daily P&L, monthly returns, win rate, profit factor, best/worst trade, performance by asset class
 
-> ⚠️ Streamlit Cloud has an ephemeral filesystem — data may reset when the app sleeps/redeploys.
+---
+
+## ⚡ Real-Time Monitoring & 24/7 Stop-Loss
+
+Streamlit only runs code while a page is connected (Community Cloud sleeps idle apps), so real-time
+execution is split into **two layers** that share the same engine and `data/` folder:
+
+### 1. In-app live monitor (while the page is open)
+- **⚡ Live price refresh** selector in the Auto-Pilot tab: `every 10s / 15s / 30s / 60s` (or Off)
+- Uses `st.fragment(run_every=…)` — the page **auto-refreshes prices itself**, no manual refresh needed
+- Every tick: fetches 1-minute intraday prices → marks open positions to market → **executes STOP LOSS / TAKE PROFIT immediately**
+- Live table shows Entry, Live Price, P&L $/%, Stop Loss, Take Profit, **distance to SL / TP**, and a `⚠️ NEAR SL` flag
+- When a position is auto-closed, the whole app reruns so sidebar, Performance & History update at once
+
+### 2. Always-on worker — `worker.py` (24/7, even when Streamlit sleeps)
+```bash
+python worker.py                # loop forever: live SL/TP check every 20s + due Auto-Pilot cycles
+python worker.py --tick 15      # price check every 15 seconds
+python worker.py --once         # one monitor tick, then exit
+python worker.py --cycle        # one full agent cycle now, then exit
+python worker.py --no-scan      # only manage exits, never open new trades
+```
+- Runs independently of Streamlit in a terminal / always-on PC / free worker host
+- Writes a heartbeat (`data/worker_heartbeat.json`); the app shows **🤖 worker ONLINE** with its last heartbeat
+- Cross-process file lock (`data/engine.lock`) guarantees the app and worker never double-close a trade
+- Logs every action to `data/worker.log`; auto-runs full scan cycles when `interval_min` is due
+- **Streamlit Cloud has an ephemeral filesystem** (data resets when the app sleeps/redeploys). For persistent
+  paper trading with the worker, run both locally on the same machine:
+  ```bash
+  streamlit run app.py     # terminal 1 — dashboard (http://localhost:8501)
+  python worker.py         # terminal 2 — always-on execution
+  ```
+- Yahoo Finance free quotes can be delayed ~15 min for stocks; crypto is near real-time. For true
+  broker-side execution you'd need a broker API (e.g. Alpaca paper account) — this app is fictional paper trading.
 
 ---
 
@@ -102,7 +135,8 @@ The **Auto-Pilot** tab lets the agents run the whole desk by themselves:
 ### Local Development
 ```bash
 pip install -r requirements.txt
-streamlit run app.py
+streamlit run app.py     # dashboard
+python worker.py         # optional: always-on 24/7 execution (separate terminal)
 ```
 
 ### Deploy to Streamlit Cloud (FREE — 1 click)
@@ -129,14 +163,15 @@ streamlit run app.py
 
 ---
 
-## 📊 App Dashboard — 4 Main Tabs
+## 📊 App Dashboard — 5 Main Tabs
 
 | Tab | Description |
 |---|---|
+| 🤖 **Auto-Pilot** | Live real-time monitor (auto-refresh + SL/TP), autonomous cycles, settings & last cycle report |
 | 🔍 **Scanner** | Scan all assets or select specific symbols across every market |
 | 📊 **Analysis & Trade** | Interactive candlestick chart + indicators → Risk Manager evaluation → Execute paper trade |
-| 📈 **Performance** | Equity curve, monthly returns, win rate, live position tracker |
-| 📋 **History** | Complete trade log with P&L for every entry & exit |
+| 📈 **Performance** | Equity curve, monthly returns, win rate, performance by asset class, manual close |
+| 📋 **History** | Complete closed-trade log + open positions with P&L |
 
 ---
 

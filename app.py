@@ -14,10 +14,12 @@ import yfinance as yf
 import json
 import os
 import re
+import time
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 from collections import defaultdict
+from contextlib import contextmanager
 import io
 
 # ─── File helpers ───────────────────────────────────────────────────────
@@ -30,9 +32,13 @@ ANALYSIS_LOG = os.path.join(DATA_DIR, "analysis_log.json")
 CLOSED_CSV = os.path.join(DATA_DIR, "closed_trades.csv")
 EQUITY_CSV = os.path.join(DATA_DIR, "equity_history.csv")
 AUTO_STATE_JSON = os.path.join(DATA_DIR, "auto_state.json")
+ENGINE_LOCK = os.path.join(DATA_DIR, "engine.lock")
+WORKER_HEARTBEAT = os.path.join(DATA_DIR, "worker_heartbeat.json")
+SNAPSHOT_MIN_INTERVAL_MIN = 15.0  # throttle equity snapshots written by live ticks
 
 DEFAULT_AUTO_SETTINGS = {
     "enabled": True,
+    "capital": 10000.0,
     "scope": "All asset classes",
     "scan_limit": 60,
     "min_score": 0.35,
@@ -41,9 +47,100 @@ DEFAULT_AUTO_SETTINGS = {
     "max_position_pct": 20.0,
     "allow_shorts": True,
     "interval_min": 60,
+    "live_refresh_sec": 15,
     "last_run": None,
     "last_report": None,
 }
+
+
+@contextmanager
+def engine_lock(wait_seconds: float = 5.0, stale_seconds: float = 600.0):
+    """Cross-process lock so the Streamlit app and the always-on worker never double-close trades.
+
+    Yields True if the lock was acquired (or locking is unsupported), False if it timed out.
+    """
+    acquired = False
+    try:
+        ensure_dir()
+        start = time.time()
+        while True:
+            try:
+                fd = os.open(ENGINE_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                try:
+                    os.write(fd, f"{os.getpid()} {datetime.now().isoformat()}".encode())
+                finally:
+                    os.close(fd)
+                acquired = True
+                break
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(ENGINE_LOCK) > stale_seconds:
+                        os.remove(ENGINE_LOCK)
+                        continue
+                except FileNotFoundError:
+                    continue
+                except Exception:
+                    pass
+                if time.time() - start >= wait_seconds:
+                    break
+                time.sleep(0.15)
+            except Exception:
+                # Filesystem without atomic lock support — proceed unlocked
+                acquired = True
+                break
+    except Exception:
+        acquired = True
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            try:
+                os.remove(ENGINE_LOCK)
+            except Exception:
+                pass
+
+
+def save_worker_heartbeat(tick_seconds: int, extra: Optional[dict] = None):
+    try:
+        ensure_dir()
+        hb = {
+            "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "pid": os.getpid(),
+            "tick": int(tick_seconds),
+        }
+        if extra:
+            hb.update(extra)
+        with open(WORKER_HEARTBEAT, "w", encoding="utf-8") as f:
+            json.dump(hb, f, indent=2, default=str)
+    except Exception:
+        pass
+
+
+def load_worker_heartbeat() -> dict:
+    try:
+        if os.path.exists(WORKER_HEARTBEAT):
+            with open(WORKER_HEARTBEAT, "r", encoding="utf-8") as f:
+                hb = json.load(f)
+            if isinstance(hb, dict):
+                return hb
+    except Exception:
+        pass
+    return {}
+
+
+def worker_status() -> tuple:
+    """Return (online: bool, message: str) from the worker heartbeat file."""
+    hb = load_worker_heartbeat()
+    if not hb.get("at"):
+        return False, "Always-on worker not detected — live monitor runs while this page is open"
+    try:
+        at = datetime.fromisoformat(str(hb["at"]))
+        age = (datetime.now() - at).total_seconds()
+        if age <= max(45.0, int(hb.get("tick", 20)) * 2.5):
+            return True, f"Always-on worker ONLINE · last heartbeat {int(max(age, 0))}s ago · PID {hb.get('pid', '?')}"
+    except Exception:
+        pass
+    return False, "Always-on worker OFFLINE — run `python worker.py` locally for 24/7 stop-loss execution"
 
 
 def load_auto_state() -> dict:
@@ -1355,6 +1452,42 @@ def fetch_latest_prices(symbols: list) -> dict:
     return prices
 
 
+def fetch_live_prices(symbols: list) -> dict:
+    """Fetch latest intraday price (1-minute bars, last 5 days) for a list of symbols.
+
+    Near real-time for crypto (24/7) and 15-min delayed for many stocks (Yahoo free feed).
+    Falls back to nothing for symbols without intraday data — caller should fall back to daily close.
+    """
+    prices = {}
+    syms = [s for s in dict.fromkeys(symbols) if isinstance(s, str) and s]
+    for i in range(0, len(syms), 40):
+        chunk = syms[i:i + 40]
+        data = None
+        try:
+            data = yf.download(
+                tickers=chunk, period="5d", interval="1m", group_by="ticker",
+                threads=True, progress=False, auto_adjust=True, prepost=False,
+            )
+        except Exception:
+            data = None
+        if data is None or data.empty:
+            continue
+        for sym in chunk:
+            try:
+                if isinstance(data.columns, pd.MultiIndex):
+                    if sym in data.columns.get_level_values(0):
+                        closes = pd.to_numeric(data[sym]["Close"], errors="coerce").dropna()
+                        if len(closes):
+                            prices[sym] = float(closes.iloc[-1])
+                else:
+                    closes = pd.to_numeric(data["Close"], errors="coerce").dropna()
+                    if len(closes):
+                        prices[sym] = float(closes.iloc[-1])
+            except Exception:
+                continue
+    return prices
+
+
 def compute_equity(positions: list, capital: float, closed_df: Optional[pd.DataFrame] = None) -> dict:
     """Compute realized / unrealized P&L, equity and free cash."""
     if closed_df is None:
@@ -1437,8 +1570,127 @@ def manage_open_positions(positions: list, price_map: dict) -> tuple:
     return remaining, closed, logs
 
 
+def equity_snapshot_due(min_interval_min: float = SNAPSHOT_MIN_INTERVAL_MIN) -> bool:
+    """True if the last equity snapshot is older than min_interval_min (or none exists)."""
+    try:
+        df = load_equity_history()
+        if df.empty or "timestamp" not in df.columns:
+            return True
+        ts = pd.to_datetime(df["timestamp"], errors="coerce").dropna()
+        if ts.empty:
+            return True
+        return (datetime.now() - ts.max().to_pydatetime()) >= timedelta(minutes=min_interval_min)
+    except Exception:
+        return True
+
+
+def append_equity_snapshot(now: datetime, positions: list, eq: dict):
+    """Append one equity snapshot row to equity_history.csv."""
+    try:
+        eq_rows = load_equity_history()
+        snapshot = {
+            "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "date": now.strftime("%Y-%m-%d"),
+            "cash": eq["cash"],
+            "equity": eq["equity"],
+            "realized_pnl": eq["realized"],
+            "unrealized_pnl": eq["unrealized"],
+            "num_positions": len(positions),
+        }
+        eq_rows = pd.concat([eq_rows, pd.DataFrame([snapshot])], ignore_index=True)
+        save_csv(eq_rows, EQUITY_CSV)
+    except Exception:
+        pass
+
+
+def monitor_positions(capital: float, live: bool = True, record_snapshot: bool = True) -> dict:
+    """Lightweight real-time tick: refresh live prices for open positions and execute SL/TP.
+
+    Safe to call from the Streamlit live monitor and from the always-on worker — a cross-process
+    file lock makes sure both never act on the same positions at the same time.
+    """
+    now = datetime.now()
+    with engine_lock(wait_seconds=3.0) as acquired:
+        if not acquired:
+            positions = load_positions()
+            eq = compute_equity(positions, capital)
+            return {
+                "at": now.strftime("%H:%M:%S"), "busy": True, "prices": {},
+                "positions": positions, "remaining": len(positions),
+                "closed": [], "logs": ["Engine busy (another cycle/tick is running) — tick skipped"],
+                "equity": eq, "snapshot_saved": False,
+            }
+
+        positions = load_positions()
+        closed_df = load_closed_trades()
+        price_map = {}
+        closed_records, logs = [], []
+
+        if positions:
+            symbols = [p.symbol for p in positions]
+            if live:
+                price_map = fetch_live_prices(symbols)
+                missing = [s for s in symbols if s not in price_map]
+                if missing:
+                    price_map.update(fetch_latest_prices(missing))
+            else:
+                price_map = fetch_latest_prices(symbols)
+            positions, closed_records, logs = manage_open_positions(positions, price_map)
+            if closed_records:
+                closed_df = pd.concat([closed_df, pd.DataFrame(closed_records)], ignore_index=True)
+                save_csv(closed_df, CLOSED_CSV)
+            # persist updated current prices (and remove closed positions)
+            save_positions(positions)
+
+        eq = compute_equity(positions, capital, closed_df)
+        snapshot_saved = False
+        if record_snapshot and (closed_records or (positions and equity_snapshot_due())):
+            append_equity_snapshot(now, positions, eq)
+            snapshot_saved = True
+
+        return {
+            "at": now.strftime("%H:%M:%S"), "busy": False, "prices": price_map,
+            "positions": positions, "remaining": len(positions),
+            "closed": closed_records, "logs": logs,
+            "equity": eq, "snapshot_saved": snapshot_saved,
+        }
+
+
 def auto_cycle(settings: dict, capital: float, progress_cb=None) -> dict:
-    """One full autonomous cycle: scan -> analyze -> validate -> trade -> manage exits."""
+    """One full autonomous cycle: scan -> analyze -> validate -> trade -> manage exits.
+
+    Persists last_run / last_report to auto_state.json so the Streamlit UI and the
+    always-on worker stay in sync and never run the same cycle twice.
+    """
+    with engine_lock(wait_seconds=8.0) as acquired:
+        if not acquired:
+            positions = load_positions()
+            eq = compute_equity(positions, capital)
+            return {
+                "run_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "scanned": 0, "universe": 0, "opened": [], "closed": [],
+                "skipped": ["Engine busy — another cycle or live tick is running"],
+                "logs": ["⏭️ Cycle skipped — engine busy (worker or another session is running)"],
+                "equity": eq, "positions": len(positions), "busy": True,
+            }
+        report = _auto_cycle_locked(settings, capital, progress_cb)
+
+    try:
+        persisted = load_auto_state()
+        for k in DEFAULT_AUTO_SETTINGS:
+            if k not in ("last_run", "last_report") and k in settings:
+                persisted[k] = settings[k]
+        persisted["capital"] = float(capital)
+        persisted["last_run"] = report["run_at"]
+        persisted["last_report"] = report
+        save_auto_state(persisted)
+    except Exception:
+        pass
+    return report
+
+
+def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict:
+    """Full cycle body — must only be called while holding engine_lock."""
     now = datetime.now()
     settings = dict(settings)
     capital = float(capital)
@@ -1717,18 +1969,21 @@ def main():
     # Load the extended universe (S&P 1500 + global stocks + top-250 crypto + commodities + ETFs), 24h cached
     refresh_universe()
 
+    if "auto_state" not in st.session_state:
+        st.session_state.auto_state = load_auto_state()
     if "capital" not in st.session_state:
-        st.session_state.capital = 10000.0  # $10k fictional starting capital
-    if "positions" not in st.session_state:
-        st.session_state.positions = load_positions()
+        try:
+            st.session_state.capital = float(st.session_state.auto_state.get("capital", 10000.0) or 10000.0)
+        except Exception:
+            st.session_state.capital = 10000.0
+    # Always reload positions from disk so trades closed by the always-on worker show up
+    st.session_state.positions = load_positions()
     if "scan_results" not in st.session_state:
         st.session_state.scan_results = []
     if "selected_symbol" not in st.session_state:
         st.session_state.selected_symbol = None
     if "current_analysis" not in st.session_state:
         st.session_state.current_analysis = None
-    if "auto_state" not in st.session_state:
-        st.session_state.auto_state = load_auto_state()
     if "autopilot" not in st.session_state:
         st.session_state.autopilot = True
 
@@ -1744,6 +1999,12 @@ def main():
         old_val = float(st.session_state.capital) if "capital" in st.session_state else 10000.0
         new_capital = st.number_input("Fictional Capital ($)", min_value=100.0, value=old_val, step=100.0)
         st.session_state.capital = new_capital
+        try:
+            if abs(float(st.session_state.auto_state.get("capital", new_capital)) - float(new_capital)) > 1e-9:
+                st.session_state.auto_state["capital"] = float(new_capital)
+                save_auto_state(st.session_state.auto_state)
+        except Exception:
+            pass
 
         st.divider()
         st.subheader("📊 Portfolio")
@@ -1780,6 +2041,124 @@ def main():
             "All money and trades are **fictional**."
         )
 
+        # ── ⚡ Real-time live monitor (auto-refreshes while the page is open) ──
+        st.divider()
+        lc1, lc2 = st.columns([1, 3])
+        with lc1:
+            live_opts = [0, 10, 15, 30, 60]
+            cur_live = int(st.session_state.auto_state.get("live_refresh_sec", 15) or 0)
+            if cur_live not in live_opts:
+                cur_live = min(live_opts, key=lambda x: abs(x - cur_live))
+            live_sec = st.selectbox(
+                "⚡ Live price refresh",
+                options=live_opts,
+                index=live_opts.index(cur_live),
+                format_func=lambda s: "Off" if s == 0 else f"every {s}s",
+                key="live_refresh_select",
+                help="While this page is open, the app re-fetches live prices and executes stop-loss / "
+                     "take-profit automatically. No manual refresh needed.",
+            )
+        with lc2:
+            st.write("")
+            if live_sec > 0:
+                st.caption("🟢 **Real-time monitor ON** — live prices refresh automatically and **SL/TP execute on every tick** "
+                           "(keep this page open). For 24/7 execution while Streamlit sleeps, run the always-on worker: "
+                           "`python worker.py`.")
+            else:
+                st.caption("⚪ Live monitor paused — pick a refresh interval to auto-update prices and execute SL/TP.")
+
+        if int(st.session_state.auto_state.get("live_refresh_sec", 15) or 0) != int(live_sec):
+            st.session_state.auto_state["live_refresh_sec"] = int(live_sec)
+            save_auto_state(st.session_state.auto_state)
+
+        # Notices from a live tick that closed positions (set right before the full rerun)
+        for _msg in st.session_state.pop("live_closed_notices", []) or []:
+            st.warning(f"🔔 {_msg}")
+
+        def _live_panel(auto_tick: bool):
+            capital_now = float(st.session_state.capital)
+            tick = None
+            if auto_tick:
+                tick = monitor_positions(capital=capital_now, live=True)
+                positions_now = tick.get("positions", [])
+                closed_now = tick.get("closed", [])
+                eq_now = tick.get("equity") or compute_equity(positions_now, capital_now)
+            else:
+                positions_now = load_positions()
+                closed_now = []
+                eq_now = compute_equity(positions_now, capital_now)
+
+            if closed_now:
+                st.session_state["live_closed_notices"] = [
+                    f"**AUTO-CLOSED {c['symbol']} ({c['side']}) — {c['exit_reason']}** @ ${c['exit_price']:,.4f} · "
+                    f"P&L **${c['pnl_usd']:+,.2f}** ({c['pnl_pct']:+.2f}%)"
+                    for c in closed_now
+                ]
+                st.session_state.positions = positions_now
+                st.rerun()  # full rerun so sidebar, performance & history tabs refresh immediately
+
+            st.session_state.positions = positions_now
+            online, worker_msg = worker_status()
+            check_txt = tick["at"] if tick else "static"
+            if online:
+                st.success(f"🤖 {worker_msg}")
+            else:
+                st.caption(f"💤 {worker_msg}")
+
+            h1, h2, h3, h4, h5, h6 = st.columns(6)
+            with h1:
+                st.metric("Equity", f"${eq_now['equity']:,.2f}", delta=f"{eq_now['equity'] - capital_now:+,.2f}")
+            with h2:
+                st.metric("Unrealized P&L", f"${eq_now['unrealized']:,.2f}")
+            with h3:
+                st.metric("Realized P&L", f"${eq_now['realized']:,.2f}")
+            with h4:
+                st.metric("Free Cash", f"${eq_now['cash']:,.2f}")
+            with h5:
+                st.metric("Open Positions", len(positions_now))
+            with h6:
+                st.metric("Last Price Check", check_txt)
+
+            if not positions_now:
+                st.info("No open positions under management. Run an agent cycle to let the desk open paper trades.")
+                return
+
+            def _dist(price, target):
+                if not target or price <= 0:
+                    return "—"
+                return f"{abs(target - price) / price * 100:.2f}%"
+
+            rows = []
+            for p in positions_now:
+                near_sl = bool(p.stop_loss and p.current_price > 0 and
+                               abs(p.stop_loss - p.current_price) / p.current_price * 100 <= 1.0)
+                rows.append({
+                    "Symbol": p.symbol, "Side": p.side,
+                    "Entry": f"${p.entry_price:,.4f}",
+                    "Live Price": f"${p.current_price:,.4f}",
+                    "P&L ($)": f"${p.pnl:+,.2f}",
+                    "P&L (%)": f"{p.pnl_pct:+.2f}%",
+                    "Stop Loss": f"${p.stop_loss:,.4f}" if p.stop_loss else "—",
+                    "↔ SL": _dist(p.current_price, p.stop_loss),
+                    "Take Profit": f"${p.take_profit:,.4f}" if p.take_profit else "—",
+                    "↔ TP": _dist(p.current_price, p.take_profit),
+                    "Status": "⚠️ NEAR SL" if near_sl else "🟢 OPEN",
+                    "Entered": p.date_entered,
+                })
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            st.caption("↔ SL / ↔ TP = distance from the live price. Stop-loss & take-profit execute automatically on every "
+                       "live tick. Yahoo Finance stock quotes can be delayed ~15 min; crypto is near real-time.")
+
+        if live_sec > 0:
+            @st.fragment(run_every=int(live_sec))
+            def _live_panel_auto():
+                _live_panel(True)
+
+            _live_panel_auto()
+        else:
+            _live_panel(False)
+        st.divider()
+
         auto_state = st.session_state.auto_state
         with st.expander("⚙️ Auto-Pilot Settings", expanded=False):
             c1, c2, c3 = st.columns(3)
@@ -1814,11 +2193,25 @@ def main():
 
         new_settings = dict(auto_state)
         new_settings.update({
+            "capital": float(st.session_state.capital),
             "scope": scope, "scan_limit": int(scan_limit), "min_score": float(min_score),
             "risk_per_trade_pct": float(risk_pct), "max_positions": int(max_positions),
             "max_position_pct": float(max_pos_pct), "allow_shorts": bool(allow_shorts),
             "enabled": bool(enabled), "interval_min": int(interval_min),
+            "live_refresh_sec": int(live_sec),
         })
+        # Merge last_run / last_report written by the always-on worker if it is newer
+        disk_state = load_auto_state()
+        disk_last = str(disk_state.get("last_run") or "")
+        sess_last = str(new_settings.get("last_run") or "")
+        if disk_last and disk_last != sess_last:
+            try:
+                newer = (not sess_last) or (datetime.fromisoformat(disk_last) > datetime.fromisoformat(sess_last))
+            except Exception:
+                newer = True
+            if newer:
+                new_settings["last_run"] = disk_state.get("last_run")
+                new_settings["last_report"] = disk_state.get("last_report")
         st.session_state.auto_state = new_settings
         settings_changed = {k: new_settings.get(k) for k in DEFAULT_AUTO_SETTINGS if k not in ("last_run", "last_report")} != \
                            {k: auto_state.get(k) for k in DEFAULT_AUTO_SETTINGS if k not in ("last_run", "last_report")}
@@ -1869,14 +2262,18 @@ def main():
             progress.empty()
             if report:
                 st.session_state.positions = load_positions()
-                new_settings["last_run"] = report["run_at"]
-                new_settings["last_report"] = report
-                save_auto_state(new_settings)
-                st.session_state.auto_state = new_settings
-                st.success(f"✅ Cycle finished — {report['scanned']} symbols scanned, "
-                           f"{len(report['opened'])} opened, {len(report['closed'])} closed")
-                if report["opened"] or report["closed"]:
-                    st.balloons()
+                if report.get("busy"):
+                    st.info("⏳ Engine busy — the always-on worker (or another session) is running a cycle right now. "
+                            "The live monitor keeps managing exits; try again in a moment.")
+                else:
+                    new_settings["last_run"] = report["run_at"]
+                    new_settings["last_report"] = report
+                    save_auto_state(new_settings)
+                    st.session_state.auto_state = new_settings
+                    st.success(f"✅ Cycle finished — {report['scanned']} symbols scanned, "
+                               f"{len(report['opened'])} opened, {len(report['closed'])} closed")
+                    if report["opened"] or report["closed"]:
+                        st.balloons()
 
         # ── Last report ──
         rep = st.session_state.auto_state.get("last_report")
@@ -1927,23 +2324,6 @@ def main():
                         st.write(f"- {s}")
         else:
             st.info("No cycle has run yet. Click **▶️ Run Agent Cycle Now** — or wait, auto-run is on by default.")
-
-        # ── Live open positions managed by the desk ──
-        if st.session_state.positions:
-            st.divider()
-            st.subheader("📌 Positions under management")
-            live_df = pd.DataFrame([
-                {
-                    "Symbol": p.symbol, "Side": p.side, "Entry": f"${p.entry_price:,.4f}",
-                    "Now": f"${p.current_price:,.4f}", "P&L ($)": f"${p.pnl:+,.2f}",
-                    "P&L (%)": f"{p.pnl_pct:+.2f}%",
-                    "Stop Loss": f"${p.stop_loss:,.4f}" if p.stop_loss else "—",
-                    "Take Profit": f"${p.take_profit:,.4f}" if p.take_profit else "—",
-                    "Entered": p.date_entered,
-                }
-                for p in st.session_state.positions
-            ])
-            st.dataframe(live_df, use_container_width=True, hide_index=True)
 
     # ═══ TAB 1: SCANNER ════════════════════════════════════════════
     with tab1:
