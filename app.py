@@ -36,7 +36,16 @@ def ensure_dir():
 def load_csv(filepath: str) -> pd.DataFrame:
     if not os.path.exists(filepath):
         return pd.DataFrame()
-    return pd.read_csv(filepath, parse_dates=["date"])
+    try:
+        df = pd.read_csv(filepath)
+    except Exception:
+        return pd.DataFrame()
+    if "date" in df.columns:
+        try:
+            df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        except Exception:
+            pass
+    return df
 
 
 def save_csv(df: pd.DataFrame, filepath: str):
@@ -81,9 +90,33 @@ class Position:
 
 def load_positions() -> list[Position]:
     df = load_csv(POSITIONS_CSV)
-    if df.empty:
+    if df.empty or "symbol" not in df.columns:
         return []
-    return [Position(**row.to_dict()) for _, row in df.iterrows()]
+    positions = []
+    for _, row in df.iterrows():
+        try:
+            def _num(v):
+                try:
+                    f = float(v)
+                    return None if pd.isna(f) else f
+                except Exception:
+                    return None
+            sl = _num(row.get("stop_loss"))
+            tp = _num(row.get("take_profit"))
+            positions.append(Position(
+                symbol=str(row["symbol"]),
+                side=str(row.get("side", "LONG")),
+                entry_price=float(row.get("entry_price", 0) or 0),
+                quantity=float(row.get("quantity", 0) or 0),
+                stop_loss=sl,
+                take_profit=tp,
+                current_price=float(row.get("current_price", 0) or 0),
+                date_entered=str(row.get("date_entered", "") or ""),
+                entry_reason=str(row.get("entry_reason", "") or ""),
+            ))
+        except Exception:
+            continue
+    return positions
 
 
 def save_positions(positions: list[Position]):
@@ -108,29 +141,130 @@ def load_portfolio_history() -> pd.DataFrame:
 
 # ─── Market scanner (Agent 1) ──────────────────────────────────────────
 
+def _pairs(csv_text: str) -> list[tuple[str, str]]:
+    """Parse 'SYM:Name, SYM2:Name2' compact lists into (symbol, name) pairs."""
+    out = []
+    for item in csv_text.split(";"):
+        item = item.strip()
+        if not item:
+            continue
+        if ":" in item:
+            sym, name = item.split(":", 1)
+        else:
+            sym, name = item, item
+        out.append((sym.strip(), name.strip()))
+    return out
+
+
+_US_STOCKS = _pairs(
+    "AAPL:Apple; MSFT:Microsoft; GOOGL:Alphabet; AMZN:Amazon; TSLA:Tesla; NVDA:NVIDIA; "
+    "META:Meta Platforms; JPM:JPMorgan; V:Visa; WMT:Walmart; DIS:Disney; NFLX:Netflix; "
+    "BA:Boeing; AMD:AMD; INTC:Intel; ORCL:Oracle; CRM:Salesforce; ADBE:Adobe; CSCO:Cisco; "
+    "PEP:PepsiCo; KO:Coca-Cola; PFE:Pfizer; JNJ:Johnson & Johnson; MRK:Merck; ABBV:AbbVie; "
+    "LLY:Eli Lilly; UNH:UnitedHealth; HD:Home Depot; MCD:McDonald's; NKE:Nike; SBUX:Starbucks; "
+    "CAT:Caterpillar; DE:Deere; GE:General Electric; F:Ford; GM:General Motors; T:AT&T; VZ:Verizon; "
+    "XOM:ExxonMobil; CVX:Chevron; COP:ConocoPhillips; SLB:Schlumberger; BAC:Bank of America; "
+    "WFC:Wells Fargo; GS:Goldman Sachs; MS:Morgan Stanley; C:Citigroup; BLK:BlackRock; "
+    "AXP:American Express; PYPL:PayPal; SQ:Block; SHOP:Shopify; UBER:Uber; ABNB:Airbnb; "
+    "COIN:Coinbase; PLTR:Palantir; SNOW:Snowflake; CRWD:CrowdStrike; PANW:Palo Alto Networks; "
+    "NOW:ServiceNow; INTU:Intuit; QCOM:Qualcomm; TXN:Texas Instruments; AVGO:Broadcom; "
+    "MU:Micron; AMAT:Applied Materials; LRCX:Lam Research; TSM:TSMC; ARM:Arm Holdings; "
+    "SMCI:Super Micro; DELL:Dell; HPQ:HP; IBM:IBM; TMUS:T-Mobile; CMCSA:Comcast; "
+    "PM:Philip Morris; MO:Altria; MDLZ:Mondelez; COST:Costco; TGT:Target; LOW:Lowe's; "
+    "BKNG:Booking; MAR:Marriott; HLT:Hilton; RCL:Royal Caribbean; CCL:Carnival; DAL:Delta; "
+    "UAL:United Airlines; LUV:Southwest; UPS:UPS; FDX:FedEx; UNP:Union Pacific; CSX:CSX; "
+    "LIN:Linde; DOW:Dow; DD:DuPont; NEE:NextEra; DUK:Duke Energy; SO:Southern; AEP:American Electric; "
+    "O:Realty Income; AMT:American Tower; PLD:Prologis; SPG:Simon Property; EQIX:Equinix; "
+    "DLR:Digital Realty; PSA:Public Storage; VICI:Vici Properties; MMM:3M; HON:Honeywell; "
+    "LMT:Lockheed Martin; RTX:RTX; NOC:Northrop Grumman; GD:General Dynamics; EBAY:eBay; "
+    "ETSY:Etsy; ZM:Zoom; DOCU:DocuSign; ROKU:Roku; SPOT:Spotify; RIVN:Rivian; LCID:Lucid; "
+    "MRNA:Moderna; GILD:Gilead; AMGN:Amgen; BIIB:Biogen; REGN:Regeneron; VRTX:Vertex; "
+    "ISRG:Intuitive Surgical; MDT:Medtronic; ABT:Abbott; TMO:Thermo Fisher; DHR:Danaher; "
+    "BMY:Bristol-Myers Squibb; CVS:CVS Health; CI:Cigna; ELV:Elevance; HUM:Humana; "
+    "KHC:Kraft Heinz; GIS:General Mills; K:Kellogg; HSY:Hershey; STZ:Constellation Brands; "
+    "TAP:Molson Coors; YUM:Yum Brands; CMG:Chipotle; DRI:Darden; WEN:Wendy's; DPZ:Domino's; "
+    "LULU:Lululemon; TJX:TJX; ROST:Ross Stores; GPS:Gap; M: Macy's; KSS:Kohl's; "
+    "BBY:Best Buy; DG:Dollar General; DLTR:Dollar Tree; KR:Kroger; SYY:Sysco; "
+    "CL:Colgate-Palmolive; KMB:Kimberly-Clark; PG:Procter & Gamble; EL:Estee Lauder; "
+    "NEE:NextEra; PEG:Public Service Enterprise; ED:Consolidated Edison; XEL:Xcel Energy; "
+    "WEC:WEC Energy; ES: Eversource; EXC:Exelon; PCG:PG&E; AEE:Ameren; "
+    "FCX:Freeport-McMoRan; NEM:Newmont; NUE:Nucor; STLD:Steel Dynamics; CLF:Cleveland-Cliffs; "
+    "AA:Alcoa; ALB:Albemarle; CF:CF Industries; MOS:Mosaic; IP:International Paper; "
+    "VMC:Vulcan Materials; MLM:Martin Marietta; ECL:Ecolab; SHW:Sherwin-Williams; PPG:PPG; "
+    "APD:Air Products; EMN:Eastman; CE:Celanese; LYV:Live Nation; WBD:Warner Bros Discovery; "
+    "PARA:Paramount; FOXA:Fox; NWSA:News Corp; NYT:New York Times; "
+    "DASH:DoorDash; LYFT:Lyft; DDOG:Datadog; MDB:MongoDB; NET:Cloudflare; ZS:Zscaler; "
+    "OKTA:Okta; TEAM:Atlassian; WDAY:Workday; VEEV:Veeva; HUBS:HubSpot; TWLO:Twilio; "
+    "RBLX:Roblox; U:Unity; EA:Electronic Arts; TTWO:Take-Two; ATVI:Activision; "
+    "K:Kel; TSM:TSMC; ASML:ASML; SAP:SAP; NVO:Novo Nordisk; SHEL:Shell; BP:BP; HSBC:HSBC; "
+    "RY:Royal Bank; TD:TD Bank; ENB:Enbridge; BABA:Alibaba; JD:JD.com; PDD:PDD Holdings; "
+    "NIO:NIO; TCEHY:Tencent; SONY:Sony; TM:Toyota; HMC:Honda; MUFG:Mitsubishi UFJ; "
+    "INFY:Infosys; WIT:Wipro; RELIANCE.NS:Reliance Industries; TCS.NS:TCS; "
+    "HDFCBANK.NS:HDFC Bank; ICICIBANK.NS:ICICI Bank; SBIN.NS:State Bank of India; "
+    "BHARTIARTL.NS:Bharti Airtel; ITC.NS:ITC; LT.NS:Larsen & Toubro; "
+    "MC.PA:LVMH; TTE.PA:TotalEnergies; SAN.PA:Sanofi; OR.PA:L'Oreal; RMS.PA:Hermes; "
+    "AIR.PA:Airbus; SAF.PA:Safran; BNP.PA:BNP Paribas; CS.PA:AXA; "
+    "SIE.DE:Siemens; ALV.DE:Allianz; BAS.DE:BASF; BAYN.DE:Bayer; BMW.DE:BMW; "
+    "MBG.DE:Mercedes-Benz; VOW3.DE:Volkswagen; DTE.DE:Deutsche Telekom; "
+    "ENEL.MI:Enel; ENI.MI:Eni; ISP.MI:Intesa Sanpaolo; UCG.MI:UniCredit; RACE.MI:Ferrari; "
+    "STLAM.MI:Stellantis; NESN.SW:Nestle; ROG.SW:Roche; NOVN.SW:Novartis; UBSG.SW:UBS; "
+    "ZURN.SW:Zurich Insurance; ABBN.SW:ABB; HOLN.SW:Holcim; CFR.SW:Richemont; "
+    "LLOY.L:Lloyds; BARC.L:Barclays; HSBA.L:HSBC UK; SHEL.L:Shell UK; AZN.L:AstraZeneca; "
+    "GSK.L:GSK; ULVR.L:Unilever; BP.L:BP UK; RIO.L:Rio Tinto; BHP.L:BHP; DGE.L:Diageo; "
+    "BATS.L:British American Tobacco; VOD.L:Vodafone; TSCO.L:Tesco; IHG.L:IHG; RR.L:Rolls-Royce; "
+    "BA.L:BAE Systems; SAN.MC:Santander; BBVA.MC:BBVA; IBE.MC:Iberdrola; ITX.MC:Inditex; "
+    "SAN.PA:Sanofi"
+)
+
+_CRYPTO = _pairs(
+    "BTC-USD:Bitcoin; ETH-USD:Ethereum; SOL-USD:Solana; XRP-USD:Ripple; ADA-USD:Cardano; "
+    "DOGE-USD:Dogecoin; AVAX-USD:Avalanche; DOT-USD:Polkadot; LINK-USD:Chainlink; "
+    "MATIC-USD:Polygon; LTC-USD:Litecoin; BCH-USD:Bitcoin Cash; XLM-USD:Stellar; "
+    "ATOM-USD:Cosmos; UNI-USD:Uniswap; AAVE-USD:Aave; FIL-USD:Filecoin; NEAR-USD:NEAR; "
+    "ICP-USD:Internet Computer; APT-USD:Aptos; ARB-USD:Arbitrum; OP-USD:Optimism; "
+    "SUI-USD:Sui; INJ-USD:Injective; TIA-USD:Celestia; SEI-USD:Sei; PEPE-USD:Pepe; "
+    "SHIB-USD:Shiba Inu; TRX-USD:Tron; TON-USD:Toncoin; ETC-USD:Ethereum Classic; "
+    "XMR-USD:Monero; ALGO-USD:Algorand; VET-USD:VeChain; HBAR-USD:Hedera; "
+    "IMX-USD:Immutable; GRT-USD:The Graph; SAND-USD:The Sandbox; MANA-USD:Decentraland; "
+    "AXS-USD:Axie Infinity; CRV-USD:Curve DAO; MKR-USD:Maker; SNX-USD:Synthetix; "
+    "COMP-USD:Compound; LDO-USD:Lido DAO; WIF-USD:dogwifhat; FLOKI-USD:Floki; "
+    "JUP-USD:Jupiter; PYTH-USD:Pyth; STX-USD:Stacks; EGLD-USD:MultiversX; "
+    "THETA-USD:Theta; RUNE-USD:THORChain; KAS-USD:Kaspa; GALA-USD:Gala; ENS-USD:ENS; "
+    "QNT-USD:Quant; WLD-USD:Worldcoin; FTM-USD:Fantom; RNDR-USD:Render"
+)
+
+_COMMODITIES = _pairs(
+    "GC=F:Gold; SI=F:Silver; CL=F:WTI Crude Oil; BZ=F:Brent Crude; HG=F:Copper; "
+    "PL=F:Platinum; PA=F:Palladium; NG=F:Natural Gas; ZC=F:Corn; ZW=F:Wheat; "
+    "ZS=F:Soybeans; KC=F:Coffee; SB=F:Sugar; CC=F:Cocoa; CT=F:Cotton; "
+    "ZL=F:Soybean Oil; ZM=F:Soybean Meal; LE=F:Live Cattle; HE=F:Lean Hogs; "
+    "OJ=F:Orange Juice; RB=F:RBOB Gasoline; HO=F:Heating Oil"
+)
+
+_ETFS = _pairs(
+    "SPY:S&P 500; QQQ:Nasdaq 100; IWM:Russell 2000; DIA:Dow Jones; VTI:Total Market; "
+    "VOO:S&P 500 Vanguard; GLD:Gold ETF; SLV:Silver ETF; USO:Oil ETF; UNG:Natural Gas ETF; "
+    "TLT:20+ Yr Treasury; IEF:7-10 Yr Treasury; HYG:High Yield Corp; LQD:Inv Grade Corp; "
+    "XLF:Financials; XLK:Technology; XLE:Energy; XLV:Health Care; XLI:Industrials; "
+    "XLP:Consumer Staples; XLY:Consumer Disc; XLU:Utilities; XLB:Materials; XLRE:Real Estate; "
+    "XLC:Communication; EEM:Emerging Markets; EFA:EAFE; VGK:Europe; VWO:Emerging; "
+    "EWJ:Japan; FXI:China Large Cap; MCHI:China; INDA:India; EWZ:Brazil; EWW:Mexico; "
+    "EWG:Germany; EWU:UK; EWQ:France; EWY:South Korea; EWT:Taiwan; VNQ:Real Estate; "
+    "ARKK:ARK Innovation; SMH:Semiconductors; SOXX:Semis; IBB:Biotech; XBI:Biotech Equal; "
+    "KRE:Regional Banks; KBE:Banks; ITA:Defense; JETS:Airlines; XOP:Oil & Gas E&P; "
+    "OIH:Oil Services; GDX:Gold Miners; GDXJ:Junior Gold Miners; XME:Metals & Mining; "
+    "PAVE:Infrastructure; ICLN:Clean Energy; TAN:Solar; LIT:Lithium; REMX:Rare Earth; "
+    "COPX:Copper Miners; URA:Uranium; IBIT:iShares Bitcoin; FBTC:Fidelity Bitcoin"
+)
+
 ASSET_CLASSES = {
-    "Stocks": [
-        ("AAPL", "Apple Inc."), ("MSFT", "Microsoft"), ("GOOGL", "Alphabet"),
-        ("AMZN", "Amazon"), ("TSLA", "Tesla"), ("NVDA", "NVIDIA"),
-        ("META", "Meta Platforms"), ("JPM", "JPMorgan"), ("V", "Visa"),
-        ("WMT", "Walmart"), ("DIS", "Disney"), ("NFLX", "Netflix"),
-        ("BA", "Boeing"), ("AMD", "AMD"), ("INTC", "Intel"),
-    ],
-    "Crypto": [
-        ("BTC-USD", "Bitcoin"), ("ETH-USD", "Ethereum"),
-        ("SOL-USD", "Solana"), ("XRP-USD", "Ripple"), ("ADA-USD", "Cardano"),
-        ("DOGE-USD", "Dogecoin"), ("AVAX-USD", "Avalanche"), ("DOT-USD", "Polkadot"),
-    ],
-    "Commodities": [
-        ("GC=F", "Gold"), ("SI=F", "Silver"), ("CL=F", "Crude Oil"),
-        ("HG=F", "Copper"), ("PL=F", "Platinum"),
-    ],
-    "ETFs": [
-        ("SPY", "S&P 500"), ("QQQ", "Nasdaq 100"), ("IWM", "Russell 2000"),
-        ("DIA", "Dow Jones"), ("GLD", "Gold ETF"), ("TLT", "Bond ETF"),
-        ("XLF", "Financials"), ("XLK", "Tech"), ("XLE", "Energy"),
-    ],
+    "Stocks": _US_STOCKS,
+    "Crypto": _CRYPTO,
+    "Commodities": _COMMODITIES,
+    "ETFs": _ETFS,
 }
+
+ALL_SYMBOLS = [(s, cls) for cls, syms in ASSET_CLASSES.items() for s in syms]
 
 
 def fetch_ticker(symbol: str, period: str = "3mo") -> Optional[yf.Ticker]:
@@ -328,7 +462,79 @@ def sentiment_from_trend(df: pd.DataFrame) -> str:
         return "Moderate Trend"
 
 
-def analyst_agent(symbol: str, asset_class: str) -> dict:
+def analyze_history(hist: pd.DataFrame, symbol: str, asset_class: str, name: Optional[str] = None) -> Optional[dict]:
+    """Run full technical analysis over a price history DataFrame."""
+    try:
+        if hist is None or hist.empty:
+            return None
+        hist = hist.copy()
+        if isinstance(hist.columns, pd.MultiIndex):
+            hist.columns = hist.columns.get_level_values(-1)
+        hist = hist.dropna(subset=["Close"])
+        if len(hist) < 30:
+            return None
+        for col in ("Open", "High", "Low", "Close"):
+            if col not in hist.columns:
+                return None
+        if "Volume" not in hist.columns:
+            hist["Volume"] = 0
+
+        indicators = compute_indicators(hist)
+        patterns = detect_patterns(indicators)
+
+        price = float(indicators["Close"].iloc[-1])
+        prev_price = float(indicators["Close"].iloc[-2]) if len(indicators) > 1 else price
+        daily_change = ((price - prev_price) / prev_price) * 100 if prev_price else 0.0
+        rsi = indicators["RSI"].iloc[-1] if "RSI" in indicators.columns else None
+        macd = indicators["MACD"].iloc[-1] if "MACD" in indicators.columns else None
+        atr = indicators["ATR"].iloc[-1] if "ATR" in indicators.columns else None
+
+        bull_signals = ("Bullish", "Oversold bounce potential")
+        bear_signals = ("Bearish", "Overbought pullback potential")
+        bullish_count = sum(1 for p in patterns if p["signal"] in bull_signals)
+        bearish_count = sum(1 for p in patterns if p["signal"] in bear_signals)
+        neutral_count = sum(1 for p in patterns if p["signal"] not in bull_signals + bear_signals)
+
+        overall_trend = sentiment_from_trend(hist)
+
+        raw_score = (bullish_count - bearish_count) / max(len(patterns), 1)
+        score = max(-1.0, min(1.0, raw_score))
+
+        if score >= 0.5:
+            suggested_action = "STRONG BUY"
+        elif score > 0.1:
+            suggested_action = "BUY"
+        elif score < -0.5:
+            suggested_action = "STRONG SELL"
+        elif score < -0.1:
+            suggested_action = "SELL"
+        else:
+            suggested_action = "HOLD"
+
+        return {
+            "symbol": symbol,
+            "name": name or symbol,
+            "asset_class": asset_class,
+            "price": round(price, 4),
+            "daily_change_pct": round(daily_change, 2),
+            "rsi": round(float(rsi), 1) if pd.notna(rsi) else None,
+            "macd": round(float(macd), 4) if pd.notna(macd) else None,
+            "atr": round(float(atr), 4) if pd.notna(atr) else None,
+            "trend": overall_trend,
+            "patterns_detected": patterns,
+            "bullish_count": bullish_count,
+            "bearish_count": bearish_count,
+            "neutral_count": neutral_count,
+            "total_signals": len(patterns),
+            "score": round(score, 2),
+            "suggested_action": suggested_action,
+            "history": indicators,
+        }
+    except Exception:
+        return None
+
+
+def analyst_agent(symbol: str, asset_class: str, name: Optional[str] = None) -> dict:
     """Main analyst agent: pulls data, computes indicators, detects patterns."""
     ticker = fetch_ticker(symbol)
     if not ticker:
@@ -342,58 +548,72 @@ def analyst_agent(symbol: str, asset_class: str) -> dict:
     if hist.empty:
         return {"symbol": symbol, "error": "Empty history data"}
 
-    indicators = compute_indicators(hist)
-    patterns = detect_patterns(indicators)
+    if not name:
+        try:
+            info = ticker.info or {}
+            name = info.get("shortName") or info.get("longName") or symbol
+        except Exception:
+            name = symbol
 
-    price = indicators["Close"].iloc[-1]
-    prev_price = indicators["Close"].iloc[-2] if len(indicators) > 1 else price
-    daily_change = ((price - prev_price) / prev_price) * 100 if price != prev_price else 0
-    rsi = indicators["RSI"].iloc[-1] if "RSI" in indicators.columns else None
-    macd = indicators["MACD"].iloc[-1] if "MACD" in indicators.columns else None
-    atr = indicators["ATR"].iloc[-1] if "ATR" in indicators.columns else None
+    res = analyze_history(hist, symbol, asset_class, name=name)
+    if res is None:
+        return {"symbol": symbol, "error": "Not enough history data"}
+    return res
 
-    # Aggregate signals
-    bullish_count = sum(1 for p in patterns if p["signal"] in ("Bullish", "Oversold bounce potential"))
-    bearish_count = sum(1 for p in patterns if p["signal"] in ("Bearish", "Overbought pullback potential"))
-    neutral_count = sum(1 for p in patterns if p["signal"] not in ("Bullish", "Bearish"))
 
-    overall_trend = sentiment_from_trend(hist)
+def batch_scan(symbols_with_class: list[tuple[str, str]], chunk_size: int = 40, progress_cb=None) -> list[dict]:
+    """Fast batch scanner: download chunks of tickers at once via yfinance."""
+    # map symbol -> friendly name from our universe
+    name_map = {}
+    for cls, syms in ASSET_CLASSES.items():
+        for sym, nm in syms:
+            name_map.setdefault(sym, nm)
 
-    # Score: -1 to 1
-    raw_score = (bullish_count - bearish_count) / max(len(patterns), 1)
-    score = max(-1.0, min(1.0, raw_score))
+    results = []
+    total = len(symbols_with_class)
+    for start in range(0, total, chunk_size):
+        chunk = symbols_with_class[start:start + chunk_size]
+        syms = [s for s, _ in chunk]
+        data = None
+        try:
+            data = yf.download(
+                tickers=syms, period="3mo", interval="1d",
+                group_by="ticker", threads=True, progress=False, auto_adjust=True,
+            )
+            if data is not None and data.empty:
+                data = None
+        except Exception:
+            data = None
 
-    # Suggested action
-    if score >= 0.5:
-        suggested_action = "STRONG BUY"
-    elif score > 0.1:
-        suggested_action = "BUY"
-    elif score < -0.5:
-        suggested_action = "STRONG SELL"
-    elif score < -0.1:
-        suggested_action = "SELL"
-    else:
-        suggested_action = "HOLD"
+        for sym, cls in chunk:
+            hist = None
+            try:
+                if data is not None:
+                    if isinstance(data.columns, pd.MultiIndex):
+                        lvl0 = data.columns.get_level_values(0)
+                        if sym in lvl0:
+                            hist = data[sym].dropna(how="all")
+                    else:
+                        hist = data
+            except Exception:
+                hist = None
 
-    return {
-        "symbol": symbol,
-        "name": ticker.info.get("shortName", ticker.info.get("longName", symbol)),
-        "asset_class": asset_class,
-        "price": round(price, 4),
-        "daily_change_pct": round(daily_change, 2),
-        "rsi": round(rsi, 1) if pd.notna(rsi) else None,
-        "macd": round(macd, 4) if pd.notna(macd) else None,
-        "atr": round(atr, 4) if pd.notna(atr) else None,
-        "trend": overall_trend,
-        "patterns_detected": patterns,
-        "bullish_count": bullish_count,
-        "bearish_count": bearish_count,
-        "neutral_count": neutral_count,
-        "total_signals": len(patterns),
-        "score": round(score, 2),
-        "suggested_action": suggested_action,
-        "history": hist,
-    }
+            if hist is not None and not hist.empty:
+                res = analyze_history(hist, sym, cls, name=name_map.get(sym, sym))
+                if res is not None:
+                    results.append(res)
+            else:
+                # fallback to single ticker fetch
+                single = analyst_agent(sym, cls, name=name_map.get(sym))
+                if not single.get("error"):
+                    results.append(single)
+
+        if progress_cb:
+            try:
+                progress_cb(min(start + chunk_size, total), total)
+            except Exception:
+                pass
+    return results
 
 
 # ─── Risk Manager Agent (Agent 3) ──────────────────────────────────────
@@ -673,7 +893,7 @@ def main():
     # ─── Sidebar: capital & settings ────────────────────────────────
     with st.sidebar:
         st.header("⚙️ Settings")
-        old_val = float(st.session_state.get("capital", 10000.0))
+        old_val = float(st.session_state.capital) if "capital" in st.session_state else 10000.0
         new_capital = st.number_input("Fictional Capital ($)", min_value=100.0, value=old_val, step=100.0)
         st.session_state.capital = new_capital
 
@@ -715,32 +935,66 @@ def main():
             help="Select one or more symbols, or leave empty to scan all.",
         )
 
-        col_a, col_b = st.columns([1, 3])
-        with col_a:
-            if st.button("🚀 Scan Selected", type="primary"):
-                targets = selected_symbols or [s[0] for s in ASSET_CLASSES[selected_class]]
-                results = []
-                for sym in targets:
-                    with st.spinner(f"Analyst scanning {sym}..."):
-                        analysis = analyst_agent(sym, selected_class)
-                        results.append(analysis)
-                st.session_state.scan_results = results
-                st.rerun()
+        st.caption(f"Universe size: **{len(ALL_SYMBOLS)} symbols** — "
+                   f"Stocks {len(ASSET_CLASSES['Stocks'])} · Crypto {len(ASSET_CLASSES['Crypto'])} · "
+                   f"Commodities {len(ASSET_CLASSES['Commodities'])} · ETFs {len(ASSET_CLASSES['ETFs'])}")
 
-            if st.button("📡 Scan All Asset Classes"):
-                all_syms = [(s[0], cls) for cls, syms in ASSET_CLASSES.items() for s in syms]
-                results = []
-                for sym, cls in all_syms:
-                    analysis = analyst_agent(sym, cls)
-                    results.append(analysis)
-                st.session_state.scan_results = results
-                st.success(f"Scanned {len(results)} assets across all classes!")
-                st.rerun()
+        custom_txt = st.text_input(
+            "➕ Custom tickers (comma-separated, any Yahoo Finance symbol, e.g. `AAPL, BTC-USD, GC=F, SAP.DE`)",
+            value="",
+            help="Paste hundreds/thousands of symbols here to add them to the scan.",
+        )
+
+        col_a, col_b = st.columns([1, 2])
+        with col_a:
+            scan_mode = st.radio("Scan scope", ["Selected class", "All asset classes"], horizontal=True)
+        with col_b:
+            limit = st.select_slider(
+                "Max symbols to scan (higher = slower)",
+                options=[25, 50, 100, 200, 400, 1000],
+                value=100,
+            )
+
+        if st.button("🚀 Run Market Scan", type="primary"):
+            if selected_symbols:
+                targets = [(s, selected_class) for s in selected_symbols]
+            elif custom_txt.strip():
+                extras = [x.strip().upper() for x in re.split(r"[,\s;]+", custom_txt) if x.strip()]
+                targets = [(s, "Custom") for s in extras]
+            elif scan_mode == "All asset classes":
+                targets = ALL_SYMBOLS
+            else:
+                targets = [(s[0], selected_class) for s in ASSET_CLASSES[selected_class]]
+
+            # add custom tickers even if selections exist
+            if custom_txt.strip() and selected_symbols:
+                extras = [x.strip().upper() for x in re.split(r"[,\s;]+", custom_txt) if x.strip()]
+                seen = {t[0] for t in targets}
+                targets += [(s, "Custom") for s in extras if s not in seen]
+
+            targets = targets[:int(limit)] if limit < len(targets) else targets
+            progress = st.progress(0, text="Starting scan...")
+
+            def _cb(done, total):
+                progress.progress(min(done / max(total, 1), 1.0), text=f"Scanning... {done}/{total}")
+
+            with st.spinner(f"MarketScanner is analyzing {len(targets)} symbols..."):
+                results = batch_scan(targets, chunk_size=40, progress_cb=_cb)
+            progress.empty()
+            st.session_state.scan_results = results
+            st.success(f"✅ Scanned {len(results)} symbols — {sum(1 for r in results if r['score'] > 0.1)} bullish, "
+                       f"{sum(1 for r in results if r['score'] < -0.1)} bearish")
+            st.rerun()
 
         if st.session_state.scan_results:
-            # Score table
+            # Sort by absolute score for best setups first
+            sorted_results = sorted(
+                st.session_state.scan_results,
+                key=lambda r: abs(r.get("score", 0)),
+                reverse=True,
+            )
             rows = []
-            for r in st.session_state.scan_results:
+            for r in sorted_results:
                 if r.get("error"):
                     continue
                 rows.append({
@@ -750,19 +1004,27 @@ def main():
                     "Change": f"{r['daily_change_pct']:+.2f}%",
                     "RSI": f"{r['rsi']}" if r.get('rsi') else "—",
                     "Trend": r["trend"],
-                    "Score": f"{r['score']:.2f}",
+                    "Score": r["score"],
                     "Action": r["suggested_action"],
+                    "Setup": r.get("patterns_detected", [{}])[0].get("pattern", "—") if r.get("patterns_detected") else "—",
                     "Class": r["asset_class"],
                 })
 
-            df_scan = pd.DataFrame(rows)
-            st.dataframe(df_scan, use_container_width=True, hide_index=True)
+            if rows:
+                df_scan = pd.DataFrame(rows)
+                st.dataframe(df_scan, use_container_width=True, hide_index=True)
 
-            # Click to analyze
-            sel = st.selectbox("Select symbol for detailed analysis", [r["symbol"] for r in st.session_state.scan_results if not r.get("error")])
-            if sel:
-                st.session_state.selected_symbol = sel
-                st.rerun()
+                # Click to analyze
+                sel = st.selectbox(
+                    "Select symbol for detailed analysis",
+                    [r["symbol"] for r in sorted_results if not r.get("error")],
+                )
+                if sel and sel != st.session_state.selected_symbol:
+                    st.session_state.selected_symbol = sel
+                    for _k in ("last_risk", "last_risk_input"):
+                        if _k in st.session_state:
+                            del st.session_state[_k]
+                    st.rerun()
 
     # ═══ TAB 2: ANALYSIS & TRADE ═════════════════════════════════
     with tab2:
@@ -859,7 +1121,7 @@ def main():
                         st.session_state.last_risk_input = risk_input
 
                     if st.button("🤖 Execute Paper Trade"):
-                        if not st.session_state.get("last_risk"):
+                        if "last_risk" not in st.session_state:
                             st.error("Run Risk Manager first!")
                         else:
                             risk_info = st.session_state.last_risk
@@ -1001,6 +1263,7 @@ def main():
                         "year_month": "Month", "monthly_return": "Return ($)",
                         "peak_equity": "Peak Equity ($)"
                     })
+                    mo_df["Month"] = mo_df["Month"].astype(str)
                     st.dataframe(mo_df, use_container_width=True, hide_index=True)
 
         else:
