@@ -1,0 +1,53 @@
+name: ☁️ Cloud Worker — Auto-Pilot & Stop-Loss
+
+# Runs the paper-trading worker in the cloud so SL/TP and Auto-Pilot keep working
+# while the Streamlit app sleeps and your computer is off. State is stored on the
+# `data` branch (not main), so pushing state never triggers a Streamlit redeploy
+# and the history survives container restarts / redeploys.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"      # every 5 minutes (GitHub may delay scheduled runs by a few minutes)
+  workflow_dispatch:            # manual "Run workflow" button in the Actions tab
+  push:
+    paths:
+      - ".github/workflows/worker.yml"
+      - "worker.py"
+      - "cloud_sync.py"
+      - "app.py"
+      - "requirements.txt"
+
+concurrency:
+  group: cloud-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: write               # needed to commit state to the `data` branch
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code (main)
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run worker tick (pull state → SL/TP → due Auto-Pilot cycle → push state)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_DATA_BRANCH: data
+        run: python worker.py --cloud-once
+
+      - name: Show worker log tail
+        if: always()
+        run: tail -n 60 data/worker.log || true

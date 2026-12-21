@@ -3,7 +3,5 @@ yfinance>=0.2.34
 pandas>=2.1.0
 numpy>=1.26.0
 plotly>=5.18.0
-alpaca-py>=0.17.0
-python-dotenv>=1.0.0
 requests>=2.31.0
 lxml>=5.0.0

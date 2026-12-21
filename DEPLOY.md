@@ -33,6 +33,25 @@ streamlit run app.py
 
 Your app will be live at something like: `https://paper-trader.streamlit.app`
 
+### 4. Cloud worker & persistent history (automatic, PC can be off)
+
+- `.github/workflows/worker.yml` runs `python worker.py --cloud-once` every ~5 minutes in GitHub Actions.
+  It pulls state from the **`data`** branch, executes stop-loss / take-profit, runs a due Auto-Pilot cycle,
+  and pushes the updated state back to the `data` branch (one commit per run; uses the built-in `GITHUB_TOKEN`,
+  so no secrets are needed for this part).
+- The Streamlit app reads the `data` branch automatically (public repo → no credentials needed to read),
+  so Performance / History always show the worker's latest results even after Streamlit sleeps or your PC is off.
+- To also **write from the web page** (manual trades, manual close, settings, Run Cycle button), add a
+  fine-grained GitHub PAT (Contents: Read and write on this repo) as a Streamlit Cloud secret:
+  ```toml
+  GITHUB_TOKEN = "github_pat_xxxxxxxxxxxxxxxxxxxx"
+  # optional: GITHUB_REPO = "rubenfm77/paper-trader"  ·  GITHUB_DATA_BRANCH = "data"
+  ```
+- Check runs: GitHub repo → **Actions** tab → *☁️ Cloud Worker — Auto-Pilot & Stop-Loss* → latest run logs.
+- Verify state: GitHub repo → branch dropdown → **`data`** branch (`positions.csv`, `closed_trades.csv`,
+  `equity_history.csv`, `auto_state.json`, `worker_heartbeat.json`).
+- For local-only mode without cloud sync: set `SYNC_DISABLED=1` before starting Streamlit / worker.
+
 ---
 
 ## 🏗️ What You Built — Full Agent Architecture

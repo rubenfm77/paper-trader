@@ -39,38 +39,84 @@ The **Auto-Pilot** tab lets the agents run the whole desk by themselves:
 
 ---
 
-## ⚡ Real-Time Monitoring & 24/7 Stop-Loss
+## ☁️ Cloud Persistence & 24/7 Worker (PC can be off — history never lost)
 
-Streamlit only runs code while a page is connected (Community Cloud sleeps idle apps), so real-time
-execution is split into **two layers** that share the same engine and `data/` folder:
+Streamlit Community Cloud sleeps idle apps **and wipes their filesystem** on sleep/redeploy, and your PC
+can't run a local worker while it's switched off. To keep history and let the desk keep trading anyway,
+state is stored in a **GitHub `data` branch** and a **GitHub Actions cloud worker** runs the engine there:
+
+```
+GitHub Actions (every ~5 min, free for public repos)
+   └─ python worker.py --cloud-once
+        1. pull state from `data` branch (positions, closed trades, equity, settings)
+        2. execute STOP LOSS / TAKE PROFIT on open positions
+        3. run a full Auto-Pilot cycle if due (interval_min)
+        4. push updated state to `data` branch in ONE commit
+Streamlit Cloud app
+   └─ pulls the same `data` branch on load + every ~45 s while open (no download needed)
+```
+
+**What works with zero setup:**
+- The workflow `.github/workflows/worker.yml` is already in the repo — it runs automatically every ~5 minutes
+  and on every push, and creates/populates the `data` branch (it uses the built-in `GITHUB_TOKEN`, no secrets needed)
+- The Streamlit app **reads** the `data` branch automatically (the repo is public), so **Performance** and
+  **History** tabs always show the cloud worker's latest trades, even after the app slept or your PC was off
+- The app shows the cloud worker status and last cycle time; it does not run its own Auto-Pilot cycles while
+  the cloud worker is recent, so there are no double trades
+
+**One-time setup to also save trades/settings made from the web page (2 minutes, optional but recommended):**
+Without write access the page is *read-only* for manual trades, manual closes and settings changes. To enable writes:
+1. GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**
+   - Repository access: **Only select repositories** → `rubenfm77/paper-trader`
+   - Permissions → Repository permissions → **Contents: Read and write**
+2. Streamlit Cloud → your app → **⋮ → Settings → Secrets**, paste:
+   ```toml
+   GITHUB_TOKEN = "github_pat_xxxxxxxxxxxxxxxxxxxx"
+   # optional (these are the defaults):
+   # GITHUB_REPO = "rubenfm77/paper-trader"
+   # GITHUB_DATA_BRANCH = "data"
+   ```
+3. Save — the app restarts, shows **☁️ Cloud sync ON**, and every manual trade, close, restore or
+   settings/cycle change is pushed to the same `data` branch the cloud worker uses. CSV history files are
+   union-merged on conflicts, so nothing is overwritten or lost.
+
+> **Notes**
+> - The `data` branch holds only fictional trades/settings (no secrets, no code). Keep the repo public for
+>   token-free reading; for a private repo also give the app a read/write token (same secret works for reading).
+> - GitHub scheduled jobs are best-effort: runs can be delayed **5–15 minutes** at busy times, so cloud SL/TP
+>   checks happen roughly every 5–15 minutes. Yahoo Finance stock quotes themselves may also be delayed ~15 min.
+> - Each worker run commits to the `data` branch, which also keeps the schedule active (GitHub disables schedules
+>   after 60 days without repo activity) and keeps `main` untouched — so state pushes don't trigger redeploys.
+> - Manual **Backup & Export** (CSV / full JSON) and **Restore** remain in the History tab as an extra safety net.
+> - Want to run fully locally (no cloud at all)? Set `SYNC_DISABLED=1` in the environment before
+>   `streamlit run app.py` / `python worker.py` — state then lives only in your local `data/` folder.
 
 ### 1. In-app live monitor (while the page is open)
 - **⚡ Live price refresh** selector in the Auto-Pilot tab: `every 10s / 15s / 30s / 60s` (or Off)
 - Uses `st.fragment(run_every=…)` — the page **auto-refreshes prices itself**, no manual refresh needed
-- Every tick: fetches 1-minute intraday prices → marks open positions to market → **executes STOP LOSS / TAKE PROFIT immediately**
+- With a token: every tick fetches 1-minute intraday prices → marks positions to market → **executes STOP LOSS / TAKE PROFIT** and syncs
+- In read-only cloud mode: live prices are display-only; the cloud worker executes exits and the page picks up its changes every ~45 s
 - Live table shows Entry, Live Price, P&L $/%, Stop Loss, Take Profit, **distance to SL / TP**, and a `⚠️ NEAR SL` flag
 - When a position is auto-closed, the whole app reruns so sidebar, Performance & History update at once
 
-### 2. Always-on worker — `worker.py` (24/7, even when Streamlit sleeps)
+### 2. Local worker — `worker.py` (second-by-second execution while your PC is on)
 ```bash
 python worker.py                # loop forever: live SL/TP check every 20s + due Auto-Pilot cycles
 python worker.py --tick 15      # price check every 15 seconds
 python worker.py --once         # one monitor tick, then exit
 python worker.py --cycle        # one full agent cycle now, then exit
+python worker.py --cloud-once   # what GitHub Actions runs: pull → SL/TP → due cycle → push
 python worker.py --no-scan      # only manage exits, never open new trades
 ```
-- Runs independently of Streamlit in a terminal / always-on PC / free worker host
-- Writes a heartbeat (`data/worker_heartbeat.json`); the app shows **🤖 worker ONLINE** with its last heartbeat
+- Runs independently of Streamlit in a terminal / always-on PC; the app shows **🤖 worker ONLINE** with its heartbeat
 - Cross-process file lock (`data/engine.lock`) guarantees the app and worker never double-close a trade
 - Logs every action to `data/worker.log`; auto-runs full scan cycles when `interval_min` is due
-- **Streamlit Cloud has an ephemeral filesystem** (data resets when the app sleeps/redeploys). For persistent
-  paper trading with the worker, run both locally on the same machine:
+- If `GITHUB_TOKEN` is set in its environment, local changes are pushed to the `data` branch too
+- Local mode without cloud: `SYNC_DISABLED=1` (see above) and run both on the same machine:
   ```bash
   streamlit run app.py     # terminal 1 — dashboard (http://localhost:8501)
   python worker.py         # terminal 2 — always-on execution
   ```
-- Yahoo Finance free quotes can be delayed ~15 min for stocks; crypto is near real-time. For true
-  broker-side execution you'd need a broker API (e.g. Alpaca paper account) — this app is fictional paper trading.
 
 ---
 
@@ -128,7 +174,7 @@ python worker.py --no-scan      # only manage exits, never open new trades
 - **Monthly**: Return summary, peak equity
 - **Aggregate**: Win rate, profit factor, maximum drawdown
 - **Historical validation**: Strategy Backtest tab replays signals on past data with long/short breakdown, drawdown and trade-by-trade log
-- **Persistence**: CSV/JSON in `data/` + backup/restore in the History tab (Cloud filesystem is ephemeral)
+- **Persistence**: state lives on the GitHub `data` branch (shared by the cloud worker + app, survives Cloud sleep/redeploys) + local `data/` CSV/JSON + optional backup/restore export in the History tab
 
 ---
 
@@ -138,8 +184,16 @@ python worker.py --no-scan      # only manage exits, never open new trades
 ```bash
 pip install -r requirements.txt
 streamlit run app.py     # dashboard
-python worker.py         # optional: always-on 24/7 execution (separate terminal)
+python worker.py         # optional: local real-time execution (separate terminal)
 ```
+- By default the local app/worker connect to the shared cloud state on the `data` branch (read-only without a token;
+  set `GITHUB_TOKEN` in your environment to push local changes too).
+- To run **completely offline from the cloud** (state only in your local `data/` folder):
+  ```powershell
+  $env:SYNC_DISABLED="1"   # PowerShell  (bash: export SYNC_DISABLED=1)
+  streamlit run app.py
+  python worker.py
+  ```
 
 ### Deploy to Streamlit Cloud (FREE — 1 click)
 
@@ -180,10 +234,12 @@ Want to know if the agent actually works before paying for any data/broker? The 
   equity + drawdown chart, every simulated trade (signal date, entry/exit, reason, P&L, bars held) + CSV download,
   breakdown by symbol
 
-**Live history** lives in the **📈 Performance** and **📋 History** tabs (`closed_trades.csv`, `equity_history.csv`).
-Because Streamlit Cloud wipes files when the app sleeps/redeploys, the **History** tab has **💾 Backup & Export**:
-download closed trades CSV, equity history CSV, or a **full JSON backup** (positions + history + settings) and
-**restore** it later on any machine.
+**Live history** lives in the **📈 Performance** and **📋 History** tabs (`closed_trades.csv`, `equity_history.csv`,
+`worker_heartbeat.json`) and is kept in sync automatically through the GitHub `data` branch — see
+**☁️ Cloud Persistence** above. No CSV downloading is needed: the cloud worker keeps running (and committing
+results) even while your PC is off, and the app loads the latest state whenever it opens. The **History** tab
+still offers **💾 Backup & Export** (closed trades CSV, equity history CSV, full JSON) and **Restore** as an
+extra safety net / for moving data between machines.
 
 > Backtest assumptions: daily candles, next-open fills with slippage, no leverage, no dividends/funding/borrow costs.
 > Past simulated performance does not guarantee future paper results.
@@ -231,13 +287,23 @@ perf   = PortfolioManager.track(trades)         # P&L, equity curve, win rate
 
 ## 🗃️ Data Storage
 
-All data persists locally in `data/` (CSV files):
+State files are written locally to `data/` (CSV/JSON) and synced to the **`data` branch** of this repo
+(`cloud_sync.py`):
 
 | File | Contents |
 |---|---|
-| `portfolio.csv` | Daily portfolio snapshots (equity, capital, position count) |
-| `positions.csv` | Open positions (symbol, side, SL, TP, entry date, reason) |
-| `trades.csv` | Complete trade history with P&L per trade |
+| `positions.csv` | Open positions (symbol, side, SL, TP, entry date, reason, last price) |
+| `closed_trades.csv` | Every closed LONG/SHORT trade (entry/exit, reason: STOP LOSS / TAKE PROFIT / MANUAL CLOSE / TIME EXIT, P&L $ and %) |
+| `equity_history.csv` | Equity curve snapshots (UTC timestamps, cash, realized/unrealized P&L, open positions) |
+| `auto_state.json` | Auto-Pilot settings, `last_run` (UTC) and last cycle report |
+| `worker_heartbeat.json` | Cloud/local worker heartbeat (`source: cloud` for GitHub Actions) + open positions/equity |
+| `trades.csv`, `portfolio.csv` | Manual-trade log and daily portfolio snapshots |
+| `worker.log` | Worker activity log (local / shown in the Actions run log; not synced) |
+| `universe_cache.json` | 24h cache of the ~3,100-symbol tradeable universe (not synced) |
+
+Files excluded from sync: `worker.log`, `universe_cache.json`, `engine.lock`, `analysis_log.json`, `.sync_dirty.json`.
+The `data` branch is an orphan branch containing **only** the synced state files — `main` stays clean and
+never redeploys Streamlit when the worker commits state.
 
 ---
 

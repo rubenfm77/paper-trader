@@ -15,12 +15,13 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 from collections import defaultdict
 from contextlib import contextmanager
 import io
+import cloud_sync
 
 # ─── File helpers ───────────────────────────────────────────────────────
 
@@ -51,6 +52,94 @@ DEFAULT_AUTO_SETTINGS = {
     "last_run": None,
     "last_report": None,
 }
+
+
+# ─── Time helpers (timezone-safe across Streamlit Cloud / GitHub Actions / local PC) ──
+
+def now_iso_utc() -> str:
+    """UTC ISO timestamp with explicit offset, e.g. 2026-12-21T22:10:05+00:00."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def utc_now_str() -> str:
+    """UTC timestamp for equity snapshots."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def parse_ts(value) -> Optional[datetime]:
+    """Parse ISO/legacy timestamp into an aware datetime (naive legacy values treated as local time)."""
+    try:
+        s = str(value or "").strip()
+        if not s:
+            return None
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.astimezone()
+        return dt
+    except Exception:
+        return None
+
+
+def ts_age_seconds(value) -> Optional[float]:
+    dt = parse_ts(value)
+    if dt is None:
+        return None
+    return (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds()
+
+
+def fmt_ts(value) -> str:
+    """Format a stored UTC/legacy timestamp in the viewer's local time."""
+    dt = parse_ts(value)
+    if dt is None:
+        return str(value or "")
+    return dt.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+# ─── Cloud sync helpers (GitHub data branch shared with the Actions worker) ──
+
+_SYNC_BOOTED = False
+
+
+def sync_boot(force_pull: bool = False) -> dict:
+    """Configure cloud sync (env / st.secrets) and pull shared state when due."""
+    global _SYNC_BOOTED
+    token, repo, branch, disabled = "", "", "", None
+    if os.environ.get("SYNC_DISABLED", "").strip().lower() in ("1", "true", "yes", "on"):
+        disabled = True
+    try:
+        sec = st.secrets
+        token = str(sec.get("GITHUB_TOKEN", "") or "")
+        repo = str(sec.get("GITHUB_REPO", "") or "")
+        branch = str(sec.get("GITHUB_DATA_BRANCH", "") or "")
+        if "SYNC_DISABLED" in sec:
+            disabled = str(sec.get("SYNC_DISABLED", "")).strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        pass
+    cloud_sync.configure(token=token or None, repo=repo or None, branch=branch or None,
+                         source="streamlit", disabled=disabled)
+    try:
+        if not _SYNC_BOOTED:
+            _SYNC_BOOTED = True
+            return cloud_sync.pull(force=True)
+        if force_pull:
+            return cloud_sync.pull(force=True)
+        return cloud_sync.pull_if_due()
+    except Exception as e:
+        return {"ok": False, "changed": [], "error": str(e)}
+
+
+def sync_flush() -> dict:
+    try:
+        return cloud_sync.flush()
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def sync_read_only() -> bool:
+    try:
+        return cloud_sync.is_read_only()
+    except Exception:
+        return False
 
 
 @contextmanager
@@ -100,11 +189,11 @@ def engine_lock(wait_seconds: float = 5.0, stale_seconds: float = 600.0):
                 pass
 
 
-def save_worker_heartbeat(tick_seconds: int, extra: Optional[dict] = None):
+def save_worker_heartbeat(tick_seconds: int, extra: Optional[dict] = None, sync: bool = True):
     try:
         ensure_dir()
         hb = {
-            "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "at": now_iso_utc(),
             "pid": os.getpid(),
             "tick": int(tick_seconds),
         }
@@ -112,6 +201,8 @@ def save_worker_heartbeat(tick_seconds: int, extra: Optional[dict] = None):
             hb.update(extra)
         with open(WORKER_HEARTBEAT, "w", encoding="utf-8") as f:
             json.dump(hb, f, indent=2, default=str)
+        if sync:
+            cloud_sync.mark_dirty(WORKER_HEARTBEAT)
     except Exception:
         pass
 
@@ -128,19 +219,30 @@ def load_worker_heartbeat() -> dict:
     return {}
 
 
+def cloud_worker_info() -> dict:
+    """Info about the GitHub Actions cloud worker from the shared heartbeat."""
+    hb = load_worker_heartbeat()
+    age = ts_age_seconds(hb.get("at"))
+    is_cloud = hb.get("source") == "cloud"
+    return {"is_cloud": is_cloud, "age": age, "hb": hb,
+            "recent": bool(is_cloud and age is not None and age <= 6 * 3600)}
+
+
 def worker_status() -> tuple:
     """Return (online: bool, message: str) from the worker heartbeat file."""
     hb = load_worker_heartbeat()
     if not hb.get("at"):
-        return False, "Always-on worker not detected — live monitor runs while this page is open"
-    try:
-        at = datetime.fromisoformat(str(hb["at"]))
-        age = (datetime.now() - at).total_seconds()
-        if age <= max(45.0, int(hb.get("tick", 20)) * 2.5):
-            return True, f"Always-on worker ONLINE · last heartbeat {int(max(age, 0))}s ago · PID {hb.get('pid', '?')}"
-    except Exception:
-        pass
-    return False, "Always-on worker OFFLINE — run `python worker.py` locally for 24/7 stop-loss execution"
+        return False, "No worker detected yet — the cloud worker runs automatically once the data branch is populated"
+    age = ts_age_seconds(hb.get("at"))
+    if hb.get("source") == "cloud":
+        if age is not None and age <= 1500:
+            mins = max(1, int(age // 60))
+            return True, f"☁️ Cloud worker (GitHub Actions) ran {mins} min ago · SL/TP + Auto-Pilot run automatically in the cloud"
+        mins = int((age or 0) // 60)
+        return False, f"☁️ Cloud worker last ran {mins} min ago — GitHub may delay scheduled runs by a few minutes"
+    if age is not None and age <= max(45.0, int(hb.get("tick", 20)) * 2.5):
+        return True, f"Always-on worker ONLINE · last heartbeat {int(max(age, 0))}s ago · PID {hb.get('pid', '?')}"
+    return False, "Local worker OFFLINE — run `python worker.py` for real-time local execution, or rely on the GitHub Actions cloud worker"
 
 
 def load_auto_state() -> dict:
@@ -156,11 +258,14 @@ def load_auto_state() -> dict:
     return state
 
 
-def save_auto_state(state: dict):
+def save_auto_state(state: dict, force: bool = False):
     ensure_dir()
     try:
+        if not force and sync_read_only():
+            return
         with open(AUTO_STATE_JSON, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2, default=str)
+        cloud_sync.mark_dirty(AUTO_STATE_JSON)
     except Exception:
         pass
 
@@ -184,7 +289,7 @@ def load_equity_history() -> pd.DataFrame:
             "unrealized_pnl", "num_positions",
         ])
     if "timestamp" in df.columns:
-        df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
+        df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce", utc=True)
     return df
 
 
@@ -207,9 +312,13 @@ def load_csv(filepath: str) -> pd.DataFrame:
     return df
 
 
-def save_csv(df: pd.DataFrame, filepath: str):
+def save_csv(df: pd.DataFrame, filepath: str, sync: bool = True, force: bool = False):
     ensure_dir()
+    if not force and sync_read_only():
+        return
     df.to_csv(filepath, index=False)
+    if sync:
+        cloud_sync.mark_dirty(filepath)
 
 
 # ─── Data models ────────────────────────────────────────────────────────
@@ -278,16 +387,16 @@ def load_positions() -> list[Position]:
     return positions
 
 
-def save_positions(positions: list[Position]):
+def save_positions(positions: list[Position], sync: bool = True):
     if not positions:
-        save_csv(pd.DataFrame(), POSITIONS_CSV)
+        save_csv(pd.DataFrame(), POSITIONS_CSV, sync=sync)
         return
     records = []
     for p in positions:
         d = asdict(p)
         # handle Optional fields serialization
         records.append(d)
-    save_csv(pd.DataFrame(records), POSITIONS_CSV)
+    save_csv(pd.DataFrame(records), POSITIONS_CSV, sync=sync)
 
 
 def load_trades() -> pd.DataFrame:
@@ -1576,20 +1685,21 @@ def equity_snapshot_due(min_interval_min: float = SNAPSHOT_MIN_INTERVAL_MIN) -> 
         df = load_equity_history()
         if df.empty or "timestamp" not in df.columns:
             return True
-        ts = pd.to_datetime(df["timestamp"], errors="coerce").dropna()
+        ts = pd.to_datetime(df["timestamp"], errors="coerce", utc=True).dropna()
         if ts.empty:
             return True
-        return (datetime.now() - ts.max().to_pydatetime()) >= timedelta(minutes=min_interval_min)
+        now = pd.Timestamp.now(tz="UTC")
+        return (now - ts.max()) >= pd.Timedelta(minutes=min_interval_min)
     except Exception:
         return True
 
 
 def append_equity_snapshot(now: datetime, positions: list, eq: dict):
-    """Append one equity snapshot row to equity_history.csv."""
+    """Append one equity snapshot row to equity_history.csv (timestamp stored in UTC)."""
     try:
         eq_rows = load_equity_history()
         snapshot = {
-            "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "timestamp": utc_now_str(),
             "date": now.strftime("%Y-%m-%d"),
             "cash": eq["cash"],
             "equity": eq["equity"],
@@ -1603,11 +1713,13 @@ def append_equity_snapshot(now: datetime, positions: list, eq: dict):
         pass
 
 
-def monitor_positions(capital: float, live: bool = True, record_snapshot: bool = True) -> dict:
+def monitor_positions(capital: float, live: bool = True, record_snapshot: bool = True,
+                      dry_run: bool = False) -> dict:
     """Lightweight real-time tick: refresh live prices for open positions and execute SL/TP.
 
     Safe to call from the Streamlit live monitor and from the always-on worker — a cross-process
     file lock makes sure both never act on the same positions at the same time.
+    dry_run=True only refreshes prices in memory for display (no closes, nothing saved).
     """
     now = datetime.now()
     with engine_lock(wait_seconds=3.0) as acquired:
@@ -1618,7 +1730,7 @@ def monitor_positions(capital: float, live: bool = True, record_snapshot: bool =
                 "at": now.strftime("%H:%M:%S"), "busy": True, "prices": {},
                 "positions": positions, "remaining": len(positions),
                 "closed": [], "logs": ["Engine busy (another cycle/tick is running) — tick skipped"],
-                "equity": eq, "snapshot_saved": False,
+                "equity": eq, "snapshot_saved": False, "dry_run": dry_run,
             }
 
         positions = load_positions()
@@ -1628,6 +1740,21 @@ def monitor_positions(capital: float, live: bool = True, record_snapshot: bool =
 
         if positions:
             symbols = [p.symbol for p in positions]
+            if dry_run:
+                price_map = fetch_live_prices(symbols)
+                if not price_map:
+                    price_map = fetch_latest_prices(symbols)
+                for p in positions:
+                    px = price_map.get(p.symbol)
+                    if px:
+                        p.current_price = float(px)
+                eq = compute_equity(positions, capital, closed_df)
+                return {
+                    "at": now.strftime("%H:%M:%S"), "busy": False, "prices": price_map,
+                    "positions": positions, "remaining": len(positions),
+                    "closed": [], "logs": [], "equity": eq, "snapshot_saved": False,
+                    "dry_run": True,
+                }
             if live:
                 price_map = fetch_live_prices(symbols)
                 missing = [s for s in symbols if s not in price_map]
@@ -1639,8 +1766,10 @@ def monitor_positions(capital: float, live: bool = True, record_snapshot: bool =
             if closed_records:
                 closed_df = pd.concat([closed_df, pd.DataFrame(closed_records)], ignore_index=True)
                 save_csv(closed_df, CLOSED_CSV)
-            # persist updated current prices (and remove closed positions)
-            save_positions(positions)
+            # persist updated current prices (and remove closed positions).
+            # Cosmetic price-only updates are local-only (not pushed) to avoid commit spam;
+            # real changes (closures) are marked dirty for cloud sync.
+            save_positions(positions, sync=bool(closed_records))
 
         eq = compute_equity(positions, capital, closed_df)
         snapshot_saved = False
@@ -1652,7 +1781,7 @@ def monitor_positions(capital: float, live: bool = True, record_snapshot: bool =
             "at": now.strftime("%H:%M:%S"), "busy": False, "prices": price_map,
             "positions": positions, "remaining": len(positions),
             "closed": closed_records, "logs": logs,
-            "equity": eq, "snapshot_saved": snapshot_saved,
+            "equity": eq, "snapshot_saved": snapshot_saved, "dry_run": False,
         }
 
 
@@ -1667,7 +1796,7 @@ def auto_cycle(settings: dict, capital: float, progress_cb=None) -> dict:
             positions = load_positions()
             eq = compute_equity(positions, capital)
             return {
-                "run_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "run_at": now_iso_utc(),
                 "scanned": 0, "universe": 0, "opened": [], "closed": [],
                 "skipped": ["Engine busy — another cycle or live tick is running"],
                 "logs": ["⏭️ Cycle skipped — engine busy (worker or another session is running)"],
@@ -1824,7 +1953,7 @@ def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict
     eq = compute_equity(positions, capital, closed_df)
     eq_rows = load_equity_history()
     snapshot = {
-        "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": utc_now_str(),
         "date": now.strftime("%Y-%m-%d"),
         "cash": eq["cash"],
         "equity": eq["equity"],
@@ -1836,7 +1965,7 @@ def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict
     save_csv(eq_rows, EQUITY_CSV)
 
     report = {
-        "run_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "run_at": now_iso_utc(),
         "scanned": len(scan_results),
         "universe": len(targets),
         "opened": opened,
@@ -2440,14 +2569,23 @@ def compute_performance_history(positions: list[Position], trades_df: pd.DataFra
 
 # ═══════════════════  STREAMLIT UI  ═══════════════════
 
-def main():
+def _render_app():
     st.set_page_config(page_title="Paper Trader — Agent Factory", page_icon="📈", layout="wide")
+
+    # Shared cloud state: pull the latest state written by the GitHub Actions worker / other sessions
+    boot = sync_boot() or {}
+    changed_remote = boot.get("changed") or []
 
     # Load the extended universe (S&P 1500 + global stocks + top-250 crypto + commodities + ETFs), 24h cached
     refresh_universe()
 
-    if "auto_state" not in st.session_state:
+    if "auto_state" not in st.session_state or "auto_state.json" in changed_remote:
         st.session_state.auto_state = load_auto_state()
+        if "auto_state.json" in changed_remote:
+            try:
+                st.session_state.capital = float(st.session_state.auto_state.get("capital", 10000.0) or 10000.0)
+            except Exception:
+                pass
     if "capital" not in st.session_state:
         try:
             st.session_state.capital = float(st.session_state.auto_state.get("capital", 10000.0) or 10000.0)
@@ -2469,6 +2607,21 @@ def main():
         "**Fictional paper trading** • Autonomous multi-agent desk: Scanner → Analyst → Risk Manager → Trader → Portfolio Manager • "
         "Monitor performance daily & monthly"
     )
+
+    # ─── Cloud sync status banner ───────────────────────────────────
+    try:
+        _s_info = cloud_sync.status()
+    except Exception:
+        _s_info = {}
+    if _s_info.get("read_only"):
+        st.warning(
+            "☁️ **Cloud sync is read-only on this page** — history, positions and settings are loaded from the "
+            "cloud worker (GitHub `" + str(_s_info.get("branch", "data")) + "` branch) so they survive when your PC is off. "
+            "To also save trades/settings made from this page, add a `GITHUB_TOKEN` secret in Streamlit Cloud "
+            "(see README → *Cloud persistence*)."
+        )
+    elif _s_info.get("has_token") and _s_info.get("remote_exists") and not _s_info.get("disabled"):
+        st.caption("☁️ **Cloud sync ON** — shared with the GitHub Actions worker; changes made here are saved automatically.")
 
     # ─── Sidebar: capital & settings ────────────────────────────────
     with st.sidebar:
@@ -2539,8 +2692,9 @@ def main():
             st.write("")
             if live_sec > 0:
                 st.caption("🟢 **Real-time monitor ON** — live prices refresh automatically and **SL/TP execute on every tick** "
-                           "(keep this page open). For 24/7 execution while Streamlit sleeps, run the always-on worker: "
-                           "`python worker.py`.")
+                           "while this page is open. With cloud sync enabled, the **GitHub Actions cloud worker** keeps running "
+                           "SL/TP + Auto-Pilot while this page is closed and your computer is off (it also refreshes the shared "
+                           "history every few minutes). For second-by-second local execution, run `python worker.py`.")
             else:
                 st.caption("⚪ Live monitor paused — pick a refresh interval to auto-update prices and execute SL/TP.")
 
@@ -2555,8 +2709,19 @@ def main():
         def _live_panel(auto_tick: bool):
             capital_now = float(st.session_state.capital)
             tick = None
+            read_only = sync_read_only()
             if auto_tick:
-                tick = monitor_positions(capital=capital_now, live=True)
+                # Pick up anything the cloud worker / another session changed (throttled, cheap via ETag)
+                try:
+                    pull_res = cloud_sync.pull_if_due(cloud_sync.DEFAULT_PULL_INTERVAL)
+                except Exception:
+                    pull_res = {}
+                if pull_res.get("changed"):
+                    # Shared state moved ahead — full rerun so every tab shows the fresh state
+                    st.session_state.auto_state = load_auto_state()
+                    st.rerun()
+                # In read-only cloud mode the page only displays live prices; the cloud worker executes SL/TP
+                tick = monitor_positions(capital=capital_now, live=True, dry_run=read_only)
                 positions_now = tick.get("positions", [])
                 closed_now = tick.get("closed", [])
                 eq_now = tick.get("equity") or compute_equity(positions_now, capital_now)
@@ -2575,12 +2740,24 @@ def main():
                 st.rerun()  # full rerun so sidebar, performance & history tabs refresh immediately
 
             st.session_state.positions = positions_now
+            if auto_tick and not read_only:
+                # Make sure exits / snapshots from this tick reach the shared branch (throttled push)
+                try:
+                    cloud_sync.flush_throttled(cloud_sync.DEFAULT_FLUSH_INTERVAL)
+                except Exception:
+                    pass
             online, worker_msg = worker_status()
             check_txt = tick["at"] if tick else "static"
             if online:
                 st.success(f"🤖 {worker_msg}")
             else:
                 st.caption(f"💤 {worker_msg}")
+            if read_only and auto_tick:
+                st.caption("☁️ **Cloud execution mode** — the GitHub Actions cloud worker executes stop-loss / take-profit "
+                           "automatically (even while this page is closed or your computer is off). Live prices shown here "
+                           "are display-only.")
+            elif tick and not read_only:
+                st.caption("⚡ Live monitor is active on this page — SL/TP execute on every tick and are saved to the shared cloud state.")
 
             h1, h2, h3, h4, h5, h6 = st.columns(6)
             with h1:
@@ -2677,15 +2854,13 @@ def main():
             "enabled": bool(enabled), "interval_min": int(interval_min),
             "live_refresh_sec": int(live_sec),
         })
-        # Merge last_run / last_report written by the always-on worker if it is newer
+        # Merge last_run / last_report written by the worker (cloud or local) if it is newer
         disk_state = load_auto_state()
         disk_last = str(disk_state.get("last_run") or "")
         sess_last = str(new_settings.get("last_run") or "")
         if disk_last and disk_last != sess_last:
-            try:
-                newer = (not sess_last) or (datetime.fromisoformat(disk_last) > datetime.fromisoformat(sess_last))
-            except Exception:
-                newer = True
+            disk_dt, sess_dt = parse_ts(disk_last), parse_ts(sess_last)
+            newer = (sess_dt is None) or (disk_dt is not None and disk_dt > sess_dt)
             if newer:
                 new_settings["last_run"] = disk_state.get("last_run")
                 new_settings["last_report"] = disk_state.get("last_report")
@@ -2696,32 +2871,46 @@ def main():
             save_auto_state(new_settings)
 
         # Is a run due?
+        read_only = sync_read_only()
+        cw = cloud_worker_info()
+        cloud_worker_recent = bool(cw.get("recent"))
         last_run = new_settings.get("last_run")
         due = False
-        if new_settings.get("enabled"):
-            if not last_run:
+        if new_settings.get("enabled") and not read_only and not cloud_worker_recent:
+            last_dt = parse_ts(last_run)
+            if last_dt is None:
                 due = True
             else:
-                try:
-                    last_dt = datetime.fromisoformat(str(last_run))
-                    due = (datetime.now() - last_dt) >= timedelta(minutes=int(new_settings["interval_min"]))
-                except Exception:
-                    due = True
+                due = (datetime.now(timezone.utc) - last_dt.astimezone(timezone.utc)) >= timedelta(
+                    minutes=int(new_settings["interval_min"]))
 
         b1, b2 = st.columns([1, 2])
         with b1:
             run_now = st.button("▶️ Run Agent Cycle Now", type="primary")
         with b2:
-            if last_run:
+            if read_only:
+                st.caption(f"☁️ Last cycle: **{fmt_ts(last_run) if last_run else '—'}** · cycles are executed by the GitHub Actions "
+                           "cloud worker (read-only page: add `GITHUB_TOKEN` to run/trade from here).")
+            elif cloud_worker_recent:
+                st.caption(f"Last cycle: **{fmt_ts(last_run) if last_run else '—'}** · ☁️ Auto-Pilot schedule is handled by the "
+                           "GitHub Actions cloud worker (you can still run one manually here).")
+            elif last_run:
                 if new_settings.get("enabled"):
-                    try:
-                        mins_left = max(0, int(new_settings["interval_min"] -
-                                               (datetime.now() - datetime.fromisoformat(str(last_run))).total_seconds() / 60))
-                        st.caption(f"Last cycle: **{last_run}** · next auto-run in ~{mins_left} min")
-                    except Exception:
-                        st.caption(f"Last cycle: **{last_run}**")
+                    last_dt = parse_ts(last_run)
+                    if last_dt is not None:
+                        elapsed_min = (datetime.now(timezone.utc) - last_dt.astimezone(timezone.utc)).total_seconds() / 60
+                        mins_left = max(0, int(new_settings["interval_min"] - elapsed_min))
+                        st.caption(f"Last cycle: **{fmt_ts(last_run)}** · next auto-run in ~{mins_left} min")
+                    else:
+                        st.caption(f"Last cycle: **{fmt_ts(last_run)}**")
                 else:
-                    st.caption(f"Last cycle: **{last_run}** · auto-run off")
+                    st.caption(f"Last cycle: **{fmt_ts(last_run)}** · auto-run off")
+
+        if run_now and read_only:
+            st.error("🔒 Read-only cloud sync: a cycle run on this page would not be saved. Add a `GITHUB_TOKEN` secret in "
+                     "Streamlit Cloud (README → Cloud persistence) to trade from the page. The cloud worker keeps running "
+                     "Auto-Pilot on its own schedule.")
+            run_now = False
 
         if run_now or due:
             progress = st.progress(0, text="🤖 Agents are working...")
@@ -2756,7 +2945,7 @@ def main():
         rep = st.session_state.auto_state.get("last_report")
         if rep:
             st.divider()
-            st.subheader(f"📋 Last Cycle Report — {rep.get('run_at', '')}")
+            st.subheader(f"📋 Last Cycle Report — {fmt_ts(rep.get('run_at', ''))} (your local time)")
             eq = rep.get("equity", {})
             r1, r2, r3, r4, r5 = st.columns(5)
             with r1:
@@ -3017,7 +3206,10 @@ def main():
                         st.session_state.last_risk_input = risk_input
 
                     if st.button("🤖 Execute Paper Trade"):
-                        if "last_risk" not in st.session_state:
+                        if sync_read_only():
+                            st.error("🔒 Read-only cloud sync — manual trades from this page are disabled. Add a `GITHUB_TOKEN` "
+                                     "secret in Streamlit Cloud to trade from here (README → Cloud persistence).")
+                        elif "last_risk" not in st.session_state:
                             st.error("Run Risk Manager first!")
                         else:
                             risk_info = st.session_state.last_risk
@@ -3363,7 +3555,7 @@ def main():
         if not eq_hist.empty and "equity" in eq_hist.columns:
             eh = eq_hist.copy()
             eh["equity"] = pd.to_numeric(eh["equity"], errors="coerce")
-            eh["timestamp"] = pd.to_datetime(eh["timestamp"], errors="coerce")
+            eh["timestamp"] = pd.to_datetime(eh["timestamp"], errors="coerce", utc=True)
             eh = eh.dropna(subset=["equity"])
             if not eh.empty:
                 st.subheader("Equity Curve")
@@ -3454,7 +3646,11 @@ def main():
                                          [f"{p.symbol} ({p.side})" for p in st.session_state.positions])
             with mc2:
                 st.write("")
-                if st.button("Close position now"):
+                close_clicked = st.button("Close position now")
+                if close_clicked and sync_read_only():
+                    st.error("🔒 Read-only cloud sync — add a `GITHUB_TOKEN` secret in Streamlit Cloud to close positions from "
+                             "this page. The cloud worker still executes stop-loss / take-profit automatically.")
+                elif close_clicked:
                     idx = [f"{p.symbol} ({p.side})" for p in st.session_state.positions].index(close_sym)
                     p = st.session_state.positions[idx]
                     rec = {
@@ -3560,38 +3756,58 @@ def main():
         with st.expander("♻️ Restore from backup"):
             up = st.file_uploader("Upload a paper_trader_backup_*.json file", type=["json"], key="restore_backup")
             if up is not None and st.button("Restore this backup", key="restore_btn"):
-                try:
-                    payload = json.loads(up.getvalue().decode("utf-8"))
-                    if restore_state_snapshot(payload):
-                        for _k in ("auto_state", "last_risk", "last_risk_input", "live_closed_notices"):
-                            st.session_state.pop(_k, None)
-                        st.success("Backup restored — reloading...")
-                        st.rerun()
-                    else:
-                        st.error("Invalid backup file — nothing was changed.")
-                except Exception as e:
-                    st.error(f"Could not read backup: {e}")
+                if sync_read_only():
+                    st.error("🔒 Read-only cloud sync — add a `GITHUB_TOKEN` secret in Streamlit Cloud to restore data from this page.")
+                else:
+                    try:
+                        payload = json.loads(up.getvalue().decode("utf-8"))
+                        if restore_state_snapshot(payload):
+                            for _k in ("auto_state", "last_risk", "last_risk_input", "live_closed_notices"):
+                                st.session_state.pop(_k, None)
+                            st.success("Backup restored — reloading...")
+                            st.rerun()
+                        else:
+                            st.error("Invalid backup file — nothing was changed.")
+                    except Exception as e:
+                        st.error(f"Could not read backup: {e}")
 
         # Clear button
         st.divider()
         if st.button("🗑️ Clear All Data"):
-            st.session_state.positions = []
-            save_positions([])
-            save_csv(pd.DataFrame(), TRADES_CSV)
-            save_csv(pd.DataFrame(), PORTFOLIO_CSV)
-            save_csv(pd.DataFrame(), POSITIONS_CSV)
-            save_csv(pd.DataFrame(), CLOSED_CSV)
-            save_csv(pd.DataFrame(), EQUITY_CSV)
-            if os.path.exists(AUTO_STATE_JSON):
+            if sync_read_only():
+                st.error("🔒 Read-only cloud sync — add a `GITHUB_TOKEN` secret in Streamlit Cloud to clear shared data from this page.")
+            else:
+                st.session_state.positions = []
+                save_positions([])
+                save_csv(pd.DataFrame(), TRADES_CSV)
+                save_csv(pd.DataFrame(), PORTFOLIO_CSV)
+                save_csv(pd.DataFrame(), POSITIONS_CSV)
+                save_csv(pd.DataFrame(), CLOSED_CSV)
+                save_csv(pd.DataFrame(), EQUITY_CSV)
+                # Keep an explicit default auto_state (dirty → pushed) so the old remote state is cleared too
+                st.session_state.auto_state = dict(DEFAULT_AUTO_SETTINGS)
+                save_auto_state(dict(DEFAULT_AUTO_SETTINGS))
+                for _k in ("last_risk", "last_risk_input", "bt_result"):
+                    if _k in st.session_state:
+                        del st.session_state[_k]
                 try:
-                    os.remove(AUTO_STATE_JSON)
+                    cloud_sync.flush()
                 except Exception:
                     pass
-            for _k in ("auto_state", "last_risk", "last_risk_input", "bt_result"):
-                if _k in st.session_state:
-                    del st.session_state[_k]
-            st.success("All data cleared!")
-            st.rerun()
+                st.success("All data cleared!")
+                st.rerun()
+
+
+def main():
+    """Entry point: render the app, then push any changed state to the shared cloud branch."""
+    try:
+        _render_app()
+    finally:
+        # Runs on normal completion AND on st.rerun() (RerunException) so manual actions are never lost
+        try:
+            cloud_sync.flush()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
