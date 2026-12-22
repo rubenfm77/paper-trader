@@ -281,16 +281,94 @@ def load_closed_trades() -> pd.DataFrame:
     return df
 
 
+EQUITY_HISTORY_COLS = [
+    "timestamp", "date", "cash", "equity", "realized_pnl", "unrealized_pnl", "num_positions",
+]
+
+
+def _normalize_equity_history(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a clean equity history frame: UTC timestamps, YYYY-MM-DD dates, numeric columns.
+
+    Handles legacy rows with mixed timezone offsets / naive timestamps (pandas 3 parses those
+    strictly to NaT, so timestamps are parsed one row at a time) and drops rows with no usable
+    timestamp at all.
+    """
+    try:
+        if df is None or len(df) == 0:
+            return pd.DataFrame(columns=EQUITY_HISTORY_COLS)
+        out = df.copy()
+        for col in EQUITY_HISTORY_COLS:
+            if col not in out.columns:
+                out[col] = None
+        out = out[EQUITY_HISTORY_COLS]
+        ts_vals = []
+        for v in out["timestamp"]:
+            t = pd.NaT
+            try:
+                if pd.isna(v):
+                    t = pd.NaT
+                elif isinstance(v, pd.Timestamp):
+                    t = v.tz_localize("UTC") if v.tzinfo is None else v.tz_convert("UTC")
+                else:
+                    s = str(v).strip()
+                    if s:
+                        t = pd.Timestamp(s)
+                        t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+            except Exception:
+                t = pd.NaT
+            ts_vals.append(t)
+        out["timestamp"] = pd.to_datetime(pd.Series(ts_vals, index=out.index), utc=True, errors="coerce")
+        # Legacy rows that only have a date can still be placed at midnight UTC.
+        missing_ts = out["timestamp"].isna()
+        if missing_ts.any():
+            for idx in out.index[missing_ts]:
+                d = out.at[idx, "date"]
+                if pd.isna(d) or not str(d).strip():
+                    continue
+                try:
+                    t = pd.Timestamp(str(d).strip())
+                    out.at[idx, "timestamp"] = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+                except Exception:
+                    pass
+        out = out.dropna(subset=["timestamp"])
+        if out.empty:
+            return pd.DataFrame(columns=EQUITY_HISTORY_COLS)
+        out["equity"] = pd.to_numeric(out["equity"], errors="coerce")
+        out = out.dropna(subset=["equity"])
+        if out.empty:
+            return pd.DataFrame(columns=EQUITY_HISTORY_COLS)
+        for col in ("cash", "realized_pnl", "unrealized_pnl", "num_positions"):
+            out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0)
+        out["num_positions"] = out["num_positions"].astype(int)
+        out["date"] = out["timestamp"].dt.strftime("%Y-%m-%d")
+        out = out.sort_values("timestamp", kind="stable").drop_duplicates(
+            subset=["timestamp"], keep="last"
+        ).reset_index(drop=True)
+        return out[EQUITY_HISTORY_COLS]
+    except Exception:
+        return pd.DataFrame(columns=EQUITY_HISTORY_COLS)
+
+
 def load_equity_history() -> pd.DataFrame:
-    df = load_csv(EQUITY_CSV)
-    if df.empty:
-        return pd.DataFrame(columns=[
-            "timestamp", "date", "cash", "equity", "realized_pnl",
-            "unrealized_pnl", "num_positions",
-        ])
-    if "timestamp" in df.columns:
-        df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce", utc=True)
-    return df
+    try:
+        if not os.path.exists(EQUITY_CSV) or os.path.getsize(EQUITY_CSV) == 0:
+            return pd.DataFrame(columns=EQUITY_HISTORY_COLS)
+        df = pd.read_csv(EQUITY_CSV)
+    except Exception:
+        return pd.DataFrame(columns=EQUITY_HISTORY_COLS)
+    return _normalize_equity_history(df)
+
+
+def save_equity_history(df: pd.DataFrame, sync: bool = True, force: bool = False):
+    """Write equity_history.csv with consistent UTC ISO timestamps and date strings."""
+    out = _normalize_equity_history(df)
+    write = out.copy()
+    if not write.empty:
+        write["timestamp"] = out["timestamp"].dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
+        write["date"] = out["timestamp"].dt.strftime("%Y-%m-%d")
+    else:
+        write = pd.DataFrame(columns=EQUITY_HISTORY_COLS)
+    save_csv(write, EQUITY_CSV, sync=sync, force=force)
 
 
 def ensure_dir():
@@ -1698,9 +1776,10 @@ def append_equity_snapshot(now: datetime, positions: list, eq: dict):
     """Append one equity snapshot row to equity_history.csv (timestamp stored in UTC)."""
     try:
         eq_rows = load_equity_history()
+        snap_ts = pd.Timestamp(datetime.now(timezone.utc)).floor("s")
         snapshot = {
-            "timestamp": utc_now_str(),
-            "date": now.strftime("%Y-%m-%d"),
+            "timestamp": snap_ts,
+            "date": snap_ts.strftime("%Y-%m-%d"),
             "cash": eq["cash"],
             "equity": eq["equity"],
             "realized_pnl": eq["realized"],
@@ -1708,7 +1787,7 @@ def append_equity_snapshot(now: datetime, positions: list, eq: dict):
             "num_positions": len(positions),
         }
         eq_rows = pd.concat([eq_rows, pd.DataFrame([snapshot])], ignore_index=True)
-        save_csv(eq_rows, EQUITY_CSV)
+        save_equity_history(eq_rows)
     except Exception:
         pass
 
@@ -1951,18 +2030,7 @@ def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict
     # 6) Persist
     save_positions(positions)
     eq = compute_equity(positions, capital, closed_df)
-    eq_rows = load_equity_history()
-    snapshot = {
-        "timestamp": utc_now_str(),
-        "date": now.strftime("%Y-%m-%d"),
-        "cash": eq["cash"],
-        "equity": eq["equity"],
-        "realized_pnl": eq["realized"],
-        "unrealized_pnl": eq["unrealized"],
-        "num_positions": len(positions),
-    }
-    eq_rows = pd.concat([eq_rows, pd.DataFrame([snapshot])], ignore_index=True)
-    save_csv(eq_rows, EQUITY_CSV)
+    append_equity_snapshot(now, positions, eq)
 
     report = {
         "run_at": now_iso_utc(),
@@ -2440,12 +2508,13 @@ def restore_state_snapshot(payload: dict) -> bool:
         save_csv(pd.DataFrame(pos) if pos else pd.DataFrame(), POSITIONS_CSV)
         for key, path in (
             ("closed_trades", CLOSED_CSV),
-            ("equity_history", EQUITY_CSV),
             ("trades", TRADES_CSV),
             ("portfolio", PORTFOLIO_CSV),
         ):
             rows = payload.get(key) or []
             save_csv(pd.DataFrame(rows) if rows else pd.DataFrame(), path)
+        eq_rows = payload.get("equity_history") or []
+        save_equity_history(pd.DataFrame(eq_rows) if eq_rows else pd.DataFrame())
         if isinstance(payload.get("auto_state"), dict):
             merged = load_auto_state()
             merged.update(payload["auto_state"])
@@ -3783,7 +3852,7 @@ def _render_app():
                 save_csv(pd.DataFrame(), PORTFOLIO_CSV)
                 save_csv(pd.DataFrame(), POSITIONS_CSV)
                 save_csv(pd.DataFrame(), CLOSED_CSV)
-                save_csv(pd.DataFrame(), EQUITY_CSV)
+                save_equity_history(pd.DataFrame())
                 # Keep an explicit default auto_state (dirty → pushed) so the old remote state is cleared too
                 st.session_state.auto_state = dict(DEFAULT_AUTO_SETTINGS)
                 save_auto_state(dict(DEFAULT_AUTO_SETTINGS))

@@ -5,11 +5,13 @@ Always-on paper-trading worker — runs the autonomous desk independently of Str
 Two ways to run it
 ------------------
 1. **Cloud (recommended, PC can be off):** GitHub Actions runs
-       python worker.py --cloud-once
-   every few minutes (see `.github/workflows/worker.yml`). It pulls the shared state from the
-   GitHub `data` branch, executes stop-loss / take-profit, runs a due Auto-Pilot cycle, then
-   pushes the updated state back to the `data` branch. The Streamlit Cloud app reads the same
-   branch, so history is always there without downloading anything. Nothing to keep switched on.
+       python worker.py --cloud-loop
+   in ~5.5-hour shifts (see `.github/workflows/worker.yml`). Each 5-minute tick pulls the shared
+   state from the GitHub `data` branch, executes stop-loss / take-profit, runs a due Auto-Pilot
+   cycle, then pushes the updated state back to the `data` branch. When a shift starts, the next
+   shift is queued automatically, so the worker stays on 24/7 without depending on GitHub's
+   heavily delayed cron scheduler. The Streamlit Cloud app reads the same branch, so history is
+   always there without downloading anything. Nothing to keep switched on.
 
 2. **Local (real-time, PC on):** `python worker.py` loops every 20 seconds, managing exits and
    running due Auto-Pilot cycles while the Streamlit app (`streamlit run app.py`) is open —
@@ -36,6 +38,7 @@ Usage
     python worker.py --once          # one live monitor tick only, then exit
     python worker.py --cycle         # one full agent cycle now, then exit
     python worker.py --cloud-once    # one cloud tick: pull state -> SL/TP -> due cycle -> push
+    python worker.py --cloud-loop    # cloud shift: one cloud tick every 5 min for --loop-minutes
     python worker.py --tick 15       # price check every 15 seconds
     python worker.py --no-scan       # only manage exits, never open new positions
 
@@ -58,6 +61,8 @@ import app as core  # noqa: E402  (shared engine: pricing, SL/TP, auto cycle)
 import cloud_sync  # noqa: E402  (shared state sync with the GitHub data branch)
 
 LOG_FILE = os.path.join(core.DATA_DIR, "worker.log")
+HEARTBEAT_PUSH_INTERVAL_SEC = 900  # heartbeat-only commits throttled to ~15 min
+_LAST_HEARTBEAT_PUSH = 0.0
 
 
 def log(msg: str):
@@ -161,14 +166,47 @@ def cloud_once(tick_seconds: int = 300, no_scan: bool = False) -> dict:
         else:
             log("✅ Auto-Pilot cycle not due yet — only managing exits this run")
 
-    # Make sure the heartbeat is included in this run's commit
+    # Make sure the heartbeat is included in this run's commit. Push immediately whenever real
+    # state changed (fills/exits/cycle/snapshot); otherwise throttle heartbeat-only commits.
+    global _LAST_HEARTBEAT_PUSH
     cloud_sync.mark_dirty(core.WORKER_HEARTBEAT)
-    pushed = cloud_sync.flush()
+    dirty = cloud_sync.dirty_files()
+    material = bool(dirty - {"worker_heartbeat.json"})
+    now_ts = time.time()
+    if material or (now_ts - _LAST_HEARTBEAT_PUSH) >= HEARTBEAT_PUSH_INTERVAL_SEC:
+        pushed = cloud_sync.flush()
+        if pushed.get("ok") and pushed.get("pushed"):
+            _LAST_HEARTBEAT_PUSH = now_ts
+    else:
+        pushed = {"ok": True, "pushed": [], "throttled": True, "deferred": sorted(dirty)}
     if pushed.get("ok"):
-        log(f"☁️ Pushed to shared state: {', '.join(pushed.get('pushed', [])) or 'nothing'}")
+        log(f"☁️ Pushed to shared state: {', '.join(pushed.get('pushed', [])) or 'nothing'}"
+            + (" (heartbeat commit deferred)" if pushed.get("throttled") else ""))
     else:
         log(f"⚠️ Push skipped/failed: {pushed.get('reason') or pushed.get('error')}")
     return {"tick": tick, "cycle_done": cycle_done, "push": pushed}
+
+
+def cloud_loop(total_minutes: int = 340, tick_seconds: int = 300, no_scan: bool = False) -> dict:
+    """Run cloud_once every tick_seconds for total_minutes inside one GitHub Actions job."""
+    cloud_sync.configure(source="cloud-worker")
+    total_minutes = max(1, min(int(total_minutes), 355))
+    deadline = time.time() + total_minutes * 60
+    next_tick = time.time()
+    ticks = 0
+    log(f"☁️ Cloud shift started — {total_minutes} min, tick every {tick_seconds}s")
+    while time.time() < deadline:
+        try:
+            cloud_once(tick_seconds=tick_seconds, no_scan=no_scan)
+            ticks += 1
+        except Exception as exc:
+            log(f"⚠️ Cloud loop tick error: {type(exc).__name__}: {exc}")
+        next_tick += tick_seconds
+        sleep_for = min(next_tick - time.time(), deadline - time.time())
+        if sleep_for > 0:
+            time.sleep(sleep_for)
+    log(f"☁️ Cloud shift finished — {ticks} ticks")
+    return {"ticks": ticks}
 
 
 def main():
@@ -178,6 +216,10 @@ def main():
     parser.add_argument("--cycle", action="store_true", help="Run one full agent cycle now and exit")
     parser.add_argument("--cloud-once", action="store_true",
                         help="Cloud worker run: pull shared state, SL/TP tick, due Auto-Pilot cycle, push state")
+    parser.add_argument("--cloud-loop", action="store_true",
+                        help="Cloud worker shift: repeat the cloud tick every 5 min for --loop-minutes")
+    parser.add_argument("--loop-minutes", type=int, default=340,
+                        help="Length of one --cloud-loop shift in minutes (default 340, max 355)")
     parser.add_argument("--no-scan", action="store_true", help="Only manage exits — never open new positions")
     args = parser.parse_args()
     tick_seconds = max(5, int(args.tick))
@@ -187,6 +229,11 @@ def main():
         core.refresh_universe()
     except Exception:
         pass
+
+    if args.cloud_loop:
+        res = cloud_loop(total_minutes=args.loop_minutes, tick_seconds=300, no_scan=bool(args.no_scan))
+        print(f"cloud_loop ticks={res.get('ticks', 0)}")
+        return
 
     if args.cloud_once:
         res = cloud_once(tick_seconds=300, no_scan=bool(args.no_scan))

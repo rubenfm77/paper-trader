@@ -222,6 +222,11 @@ def clear_dirty():
         _save_dirty(set())
 
 
+def dirty_files() -> set:
+    with _lock:
+        return _load_dirty()
+
+
 # ─── DataFrame merge helpers ────────────────────────────────────────────
 
 def _read_csv_text(text: str) -> pd.DataFrame:
@@ -255,8 +260,32 @@ def _frames_equal(a: pd.DataFrame, b: pd.DataFrame) -> bool:
         return False
 
 
+def _normalize_merge_frame(name: str, df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize key columns before merging (fixes legacy mixed-timezone equity timestamps)."""
+    if df is None or df.empty:
+        return df
+    if name == "equity_history.csv" and "timestamp" in df.columns:
+        try:
+            out = df.copy()
+            ts = pd.to_datetime(out["timestamp"], errors="coerce", utc=True, format="mixed")
+            keep = ts.notna()
+            out = out[keep].copy()
+            ts = ts[keep]
+            if out.empty:
+                return out
+            out["timestamp"] = ts.dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
+            if "date" in out.columns:
+                out["date"] = ts.dt.strftime("%Y-%m-%d")
+            return out
+        except Exception:
+            return df
+    return df
+
+
 def _merge_frames(name: str, remote_df: pd.DataFrame, local_df: pd.DataFrame) -> pd.DataFrame:
     """Union-merge a CSV history file (local rows win on key conflicts, sorted chronologically)."""
+    remote_df = _normalize_merge_frame(name, remote_df)
+    local_df = _normalize_merge_frame(name, local_df)
     if remote_df is None or remote_df.empty:
         return local_df if local_df is not None else pd.DataFrame()
     if local_df is None or local_df.empty:

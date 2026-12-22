@@ -46,19 +46,26 @@ can't run a local worker while it's switched off. To keep history and let the de
 state is stored in a **GitHub `data` branch** and a **GitHub Actions cloud worker** runs the engine there:
 
 ```
-GitHub Actions (every ~5 min, free for public repos)
-   └─ python worker.py --cloud-once
+GitHub Actions — self-renewing ~5.5 h shifts (free for public repos)
+   └─ python worker.py --cloud-loop
+        every 5 min:
         1. pull state from `data` branch (positions, closed trades, equity, settings)
         2. execute STOP LOSS / TAKE PROFIT on open positions
         3. run a full Auto-Pilot cycle if due (interval_min)
         4. push updated state to `data` branch in ONE commit
+        (each shift queues the next one via workflow_dispatch, so it stays on 24/7)
 Streamlit Cloud app
    └─ pulls the same `data` branch on load + every ~45 s while open (no download needed)
 ```
 
 **What works with zero setup:**
-- The workflow `.github/workflows/worker.yml` is already in the repo — it runs automatically every ~5 minutes
-  and on every push, and creates/populates the `data` branch (it uses the built-in `GITHUB_TOKEN`, no secrets needed)
+- The workflow `.github/workflows/worker.yml` is already in the repo — it runs in ~5.5-hour shifts with a
+  5-minute tick, and starts automatically on push / manual dispatch / its own self-renewal. GitHub's `schedule`
+  trigger (kept as fallback) is heavily delayed/dropped on public repos (often only ~2 runs/day in late 2026),
+  which is why the worker queues the next shift itself instead of relying on cron. It uses the built-in
+  `GITHUB_TOKEN` (`contents: write` + `actions: write`), so no secrets are needed
+- It creates/populates the `data` branch automatically; to stop the 24/7 worker, disable the workflow in the
+  repository's **Actions** tab and cancel the active run
 - The Streamlit app **reads** the `data` branch automatically (the repo is public), so **Performance** and
   **History** tabs always show the cloud worker's latest trades, even after the app slept or your PC was off
 - The app shows the cloud worker status and last cycle time; it does not run its own Auto-Pilot cycles while
@@ -83,10 +90,13 @@ Without write access the page is *read-only* for manual trades, manual closes an
 > **Notes**
 > - The `data` branch holds only fictional trades/settings (no secrets, no code). Keep the repo public for
 >   token-free reading; for a private repo also give the app a read/write token (same secret works for reading).
-> - GitHub scheduled jobs are best-effort: runs can be delayed **5–15 minutes** at busy times, so cloud SL/TP
->   checks happen roughly every 5–15 minutes. Yahoo Finance stock quotes themselves may also be delayed ~15 min.
-> - Each worker run commits to the `data` branch, which also keeps the schedule active (GitHub disables schedules
->   after 60 days without repo activity) and keeps `main` untouched — so state pushes don't trigger redeploys.
+> - Cloud ticks run every ~5 minutes inside each self-renewing shift (plus a little network latency per tick).
+>   Yahoo Finance stock quotes themselves may also be delayed ~15 min.
+> - Heartbeat-only commits are throttled to ~15 minutes, while real changes (exits, new trades, settings,
+>   equity snapshots) are pushed immediately. State pushes stay on the `data` branch and never touch `main`, so
+>   they don't trigger Streamlit redeploys.
+> - If a shift ever fails to queue the next one, the `schedule` fallback (or a manual **Run workflow** click in
+>   the Actions tab) restarts the chain. GitHub may delay that fallback by hours.
 > - Manual **Backup & Export** (CSV / full JSON) and **Restore** remain in the History tab as an extra safety net.
 > - Want to run fully locally (no cloud at all)? Set `SYNC_DISABLED=1` in the environment before
 >   `streamlit run app.py` / `python worker.py` — state then lives only in your local `data/` folder.
@@ -105,7 +115,8 @@ python worker.py                # loop forever: live SL/TP check every 20s + due
 python worker.py --tick 15      # price check every 15 seconds
 python worker.py --once         # one monitor tick, then exit
 python worker.py --cycle        # one full agent cycle now, then exit
-python worker.py --cloud-once   # what GitHub Actions runs: pull → SL/TP → due cycle → push
+python worker.py --cloud-once   # one cloud tick: pull → SL/TP → due cycle → push
+python worker.py --cloud-loop   # what GitHub Actions runs: a ~5.5 h shift of 5-min cloud ticks
 python worker.py --no-scan      # only manage exits, never open new trades
 ```
 - Runs independently of Streamlit in a terminal / always-on PC; the app shows **🤖 worker ONLINE** with its heartbeat
