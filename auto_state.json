@@ -17,9 +17,9 @@
   "trail_atr": 0.0,
   "interval_min": 60,
   "live_refresh_sec": 15,
-  "last_run": "2026-12-23T15:36:32+00:00",
+  "last_run": "2026-12-23T15:41:31+00:00",
   "last_report": {
-    "run_at": "2026-12-23T15:36:32+00:00",
+    "run_at": "2026-12-23T15:41:31+00:00",
     "strategy": "multi_signal_v2",
     "strategy_version": 2,
     "migrated": false,
@@ -29,21 +29,21 @@
       {
         "symbol": "HAE",
         "side": "LONG",
-        "entry": 135.07,
-        "quantity": 14.70489375879174,
+        "entry": 135.085,
+        "quantity": 14.703260909797535,
         "cost_usd": 1986.19,
-        "stop_loss": 128.322,
-        "take_profit": 148.566,
+        "stop_loss": 128.33700000000002,
+        "take_profit": 148.58100000000002,
         "score": 0.55,
         "rr": 2.0,
-        "setup": "Mom +0.90 \u00b7 Flow +0.39 \u00b7 Regime +0.02",
+        "setup": "Mom +0.90 \u00b7 Flow +0.39 \u00b7 Regime +0.03",
         "asset_class": "Stocks"
       }
     ],
     "closed": [],
     "skipped": [],
     "logs": [
-      "OPENED LONG HAE @ $135.0700 | size $1,986.19 | SL $128.3220 | TP $148.5660 | score +0.55"
+      "OPENED LONG HAE @ $135.0850 | size $1,986.19 | SL $128.3370 | TP $148.5810 | score +0.55"
     ],
     "equity": {
       "capital": 10000.0,
