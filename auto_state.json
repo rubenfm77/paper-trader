@@ -17,9 +17,9 @@
   "trail_atr": 0.0,
   "interval_min": 60,
   "live_refresh_sec": 15,
-  "last_run": "2026-12-23T16:46:34+00:00",
+  "last_run": "2026-12-23T16:51:32+00:00",
   "last_report": {
-    "run_at": "2026-12-23T16:46:34+00:00",
+    "run_at": "2026-12-23T16:51:32+00:00",
     "strategy": "multi_signal_v2",
     "strategy_version": 2,
     "migrated": false,
@@ -32,8 +32,8 @@
     "equity": {
       "capital": 10000.0,
       "realized": -69.05,
-      "unrealized": -7.87,
-      "equity": 9923.08,
+      "unrealized": -6.91,
+      "equity": 9924.04,
       "cash": 7944.76
     },
     "positions": 1,
