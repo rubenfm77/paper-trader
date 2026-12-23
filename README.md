@@ -32,12 +32,59 @@ The **Auto-Pilot** tab lets the agents run the whole desk by themselves:
 
 - **Auto-run**: runs automatically when due (configurable interval: 15 min → 24 h)
 - **Risk-based sizing**: risk % of equity per trade, max % per position, max open positions
-- **Automatic exits**: every cycle checks open positions against stop-loss & take-profit and closes them with a logged reason
-- **Short selling**: optional SHORT trades on strong SELL signals
+- **Automatic exits**: every cycle and live tick checks stop-loss & take-profit; the Auto-Pilot cycle also closes on 20-bar time exit and signal flip, logging every reason
+- **Long-only by default**: short selling is optional (shorts were unprofitable in backtests); up to 1 crypto position
 - **Full audit trail**: `closed_trades.csv` (entry, exit, reason, P&L) + `equity_history.csv` snapshots
 - **Performance tracking**: equity curve, daily P&L, monthly returns, win rate, profit factor, best/worst trade, performance by asset class
 
 ---
+
+
+## 🧠 Strategy v2 — Multi-Signal Engine (now the default)
+
+The old pattern-voting score (RSI/MACD/MA crosses) had **no real edge** in a 6-year backtest
+(558 trades, +3.7% total, profit factor 1.02, −28.5% max drawdown). Strategy v2 replaces it with five
+independent modules computed from free Yahoo Finance daily OHLCV data, combined by a strict router:
+
+| Module | What it uses | Honest limitation |
+|---|---|---|
+| **Momentum / trend** | MA20/50/200 structure, 20/60-day returns, 20/55-day breakouts | Standard trend factor |
+| **Order-flow proxy** | Chaikin Money Flow, up/down volume, OBV slope | **Daily-bar proxy only — not real order-book flow** |
+| **Volume flow proxy** | MFI, VWAP deviation/trend, accumulation/distribution slope | Daily bars |
+| **Volatility** | Bollinger squeeze direction + ATR% entry filter (0.8%–12%) | No options/vol-surface data |
+| **Market regime** | Benchmark (SPY for stocks/ETFs/commodities, BTC-USD for crypto) vs its 200-day MA | Free market filter |
+
+**Router rules (live and backtest share the same code in `strategy_v2.py`):**
+- Composite score ≥ **0.55** (long); **long-only by default** (shorts lost money in testing, still optional)
+- Momentum ≥ 0.15 and order-flow proxy ≥ −0.20 must agree with the LONG side
+- Market regime must not be strongly bearish; MA200 must exist; ATR% must be in range
+- Max 1 crypto position, max 5 positions, 1% risk per trade, max 20% equity per position
+- **ATR stops**: 2×ATR stop, 4×ATR take-profit (2R), optional trailing stop
+- **Exits**: stop-loss / take-profit, **20-bar time exit** (~4 weeks), exit on signal flip
+- Backtest charges **5 bps slippage + 5 bps fees per side (10 bps crypto)**, next-open fills
+
+**In-sample backtest** (59 stocks/ETFs/crypto, 6 years 2020-12 → 2026-12, fictional $10k):
+
+| Metric | Strategy v2 | SPY buy & hold |
+|---|---|---|
+| Total return | **+123.1%** | +115.6% |
+| CAGR | 14.3% | 13.7% |
+| Max drawdown | **−12.5%** | −24.5% |
+| Sharpe | **0.91** | 0.85 |
+| Profit factor | 1.43 (397 trades, 50.1% win rate) | — |
+| 2021–2023 slice | +31.7% | +34.7% |
+| 2024–2026 slice | +71.3% | +60.4% |
+
+> ⚠️ **No money printer.** These parameters were chosen in-sample on the same data, and the test period
+> was mostly a bull market. It roughly tracked SPY with about half the drawdown; future returns can be
+> worse and are not guaranteed. It does **not** do real order-flow, on-chain whale tracking or
+> cross-exchange arbitrage — those need paid real-time data and simultaneous execution.
+
+**Automatic upgrade:** on the first worker cycle after deploying v2, any positions opened by the old v1
+engine are closed at live prices with reason `STRATEGY UPGRADE` (so they appear in `closed_trades.csv`),
+and the Auto-Pilot switches to the v2 defaults. The Backtest tab defaults to v2 and still has a
+"v1 Classic Patterns (legacy)" option for comparison; it also shows CAGR, Sharpe, SPY/BTC buy & hold
+and yearly returns.
 
 ## ☁️ Cloud Persistence & 24/7 Worker (PC can be off — history never lost)
 

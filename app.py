@@ -22,6 +22,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 import io
 import cloud_sync
+import strategy_v2 as strat_v2
 
 # ─── File helpers ───────────────────────────────────────────────────────
 
@@ -37,21 +38,37 @@ ENGINE_LOCK = os.path.join(DATA_DIR, "engine.lock")
 WORKER_HEARTBEAT = os.path.join(DATA_DIR, "worker_heartbeat.json")
 SNAPSHOT_MIN_INTERVAL_MIN = 15.0  # throttle equity snapshots written by live ticks
 
+STRATEGY_VERSION = strat_v2.STRATEGY_VERSION
+STRATEGY_KEY = strat_v2.STRATEGY_KEY
+
 DEFAULT_AUTO_SETTINGS = {
     "enabled": True,
     "capital": 10000.0,
     "scope": "All asset classes",
     "scan_limit": 60,
-    "min_score": 0.35,
+    "strategy_version": STRATEGY_VERSION,
+    "strategy": STRATEGY_KEY,
+    "min_score": 0.55,
     "risk_per_trade_pct": 1.0,
     "max_positions": 5,
     "max_position_pct": 20.0,
-    "allow_shorts": True,
+    "allow_shorts": False,
+    "max_hold_bars": 20,
+    "max_crypto_positions": 1,
+    "regime_filter": True,
+    "require_agreement": True,
+    "trail_atr": 0.0,
     "interval_min": 60,
     "live_refresh_sec": 15,
     "last_run": None,
     "last_report": None,
 }
+
+# Settings that belong to the strategy engine (reset to v2 defaults when upgrading from v1)
+_V2_STRATEGY_KEYS = (
+    "strategy_version", "strategy", "min_score", "allow_shorts", "max_hold_bars",
+    "max_crypto_positions", "regime_filter", "require_agreement", "trail_atr",
+)
 
 
 # ─── Time helpers (timezone-safe across Streamlit Cloud / GitHub Actions / local PC) ──
@@ -245,17 +262,44 @@ def worker_status() -> tuple:
     return False, "Local worker OFFLINE — run `python worker.py` for real-time local execution, or rely on the GitHub Actions cloud worker"
 
 
-def load_auto_state() -> dict:
-    state = dict(DEFAULT_AUTO_SETTINGS)
+def _raw_auto_state() -> dict:
     try:
         if os.path.exists(AUTO_STATE_JSON):
             with open(AUTO_STATE_JSON, "r", encoding="utf-8") as f:
                 saved = json.load(f)
             if isinstance(saved, dict):
-                state.update(saved)
+                return saved
     except Exception:
         pass
+    return {}
+
+
+def load_auto_state() -> dict:
+    state = dict(DEFAULT_AUTO_SETTINGS)
+    saved = _raw_auto_state()
+    if saved:
+        state.update(saved)
+        try:
+            ver = int(saved.get("strategy_version", 1) or 1)
+        except Exception:
+            ver = 1
+        if ver < STRATEGY_VERSION:
+            # Upgrade strategy parameters to the v2 defaults, but keep the user's
+            # schedule / capital / scan scope / last-run info.
+            for k in _V2_STRATEGY_KEYS:
+                state[k] = DEFAULT_AUTO_SETTINGS[k]
     return state
+
+
+def strategy_upgrade_needed() -> bool:
+    """True when persisted auto_state is from the old v1 pattern strategy."""
+    saved = _raw_auto_state()
+    if not saved:
+        return False
+    try:
+        return int(saved.get("strategy_version", 1) or 1) < STRATEGY_VERSION
+    except Exception:
+        return True
 
 
 def save_auto_state(state: dict, force: bool = False):
@@ -432,6 +476,72 @@ class Position:
     @property
     def value(self) -> float:
         return self.current_price * self.quantity
+
+
+def _class_of_symbol(symbol: str, fallback: str = "") -> str:
+    for cls, syms in ASSET_CLASSES.items():
+        for sym, _nm in syms:
+            if sym == symbol:
+                return cls
+    if fallback:
+        return fallback
+    return "Crypto" if str(symbol).upper().endswith("-USD") else "Custom"
+
+
+def _position_class(p: Position) -> str:
+    return (p.entry_reason or "").split("|")[0].strip()
+
+
+def _closed_record_from_position(p: Position, price: float, reason: str) -> dict:
+    p.current_price = float(price)
+    return {
+        "symbol": p.symbol, "side": p.side, "asset_class": _position_class(p),
+        "entry_date": p.date_entered, "exit_date": now_iso_utc(),
+        "entry_price": p.entry_price, "exit_price": float(price),
+        "quantity": p.quantity, "stop_loss": p.stop_loss, "take_profit": p.take_profit,
+        "exit_reason": reason, "pnl_usd": round(p.pnl, 2), "pnl_pct": round(p.pnl_pct, 2),
+        "score": None,
+    }
+
+
+def _entry_datetime(date_entered: str) -> Optional[datetime]:
+    s = str(date_entered or "").strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s[:19], fmt)
+        except Exception:
+            pass
+    dt = parse_ts(s)
+    if dt is not None:
+        return dt.replace(tzinfo=None)
+    return None
+
+
+def _bars_held_live(p: Position, now: datetime) -> int:
+    """Approximate number of daily bars held since entry (weekdays for stocks, days for crypto)."""
+    d = _entry_datetime(p.date_entered)
+    if d is None:
+        return 0
+    days = (now.date() - d.date()).days
+    if days <= 0:
+        return 0
+    if _position_class(p) == "Crypto":
+        return int(days)
+    try:
+        return int(np.busday_count(d.date(), now.date()))
+    except Exception:
+        return int(days * 5 / 7)
+
+
+def _strategy_settings(settings: dict) -> dict:
+    """Extract Strategy v2 parameters from the Auto-Pilot settings dict."""
+    keys = (
+        "min_score", "allow_shorts", "max_positions", "risk_per_trade_pct", "max_position_pct",
+        "max_hold_bars", "max_crypto_positions", "regime_filter", "require_agreement",
+        "trail_atr", "exit_on_flip", "sl_atr", "tp_atr", "slippage_bps", "fee_bps",
+        "crypto_fee_bps", "min_atr_pct", "max_atr_pct",
+    )
+    return {k: settings[k] for k in keys if k in settings and settings[k] is not None}
 
 
 def load_positions() -> list[Position]:
@@ -1309,54 +1419,95 @@ def sentiment_from_trend(df: pd.DataFrame) -> str:
         return "Moderate Trend"
 
 
-def analyze_history(hist: pd.DataFrame, symbol: str, asset_class: str, name: Optional[str] = None) -> Optional[dict]:
-    """Run full technical analysis over a price history DataFrame."""
+def _fetch_benchmark_histories(period: str = "1y") -> dict:
+    """Fetch benchmark histories for the market-regime module (SPY + BTC-USD)."""
+    out = {}
+    try:
+        raw = yf.download(
+            tickers=["SPY", "BTC-USD"], period=period, interval="1d",
+            group_by="ticker", threads=True, progress=False, auto_adjust=True,
+        )
+    except Exception:
+        raw = None
+    for sym in ("SPY", "BTC-USD"):
+        try:
+            if raw is None or raw.empty:
+                break
+            if isinstance(raw.columns, pd.MultiIndex):
+                if sym in raw.columns.get_level_values(0):
+                    h = raw[sym].dropna(how="all")
+                    if not h.empty:
+                        out[sym] = h
+            else:
+                out[sym] = raw.dropna(how="all")
+        except Exception:
+            continue
+    return out
+
+
+def analyze_history(hist: pd.DataFrame, symbol: str, asset_class: str, name: Optional[str] = None,
+                    bench_hist: Optional[pd.DataFrame] = None,
+                    strategy_params: Optional[dict] = None) -> Optional[dict]:
+    """Run Strategy v2 multi-signal analysis over a price history DataFrame."""
     try:
         if hist is None or hist.empty:
             return None
-        hist = hist.copy()
-        if isinstance(hist.columns, pd.MultiIndex):
-            hist.columns = hist.columns.get_level_values(-1)
-        hist = hist.dropna(subset=["Close"])
-        if len(hist) < 30:
+        h = hist.copy()
+        if isinstance(h.columns, pd.MultiIndex):
+            h.columns = h.columns.get_level_values(-1)
+        h = h.dropna(subset=["Close"])
+        if len(h) < 30:
             return None
         for col in ("Open", "High", "Low", "Close"):
-            if col not in hist.columns:
+            if col not in h.columns:
                 return None
-        if "Volume" not in hist.columns:
-            hist["Volume"] = 0
+        if "Volume" not in h.columns:
+            h["Volume"] = 0
 
-        indicators = compute_indicators(hist)
+        params = strat_v2.params_with_defaults(strategy_params)
+        if bench_hist is None:
+            bench_hist = _fetch_benchmark_histories("1y").get(strat_v2.benchmark_symbol(asset_class))
+        indicators = strat_v2.build_features(h, bench_hist, params)
+        if indicators is None or indicators.empty:
+            return None
         patterns = detect_patterns(indicators)
+        last = indicators.iloc[-1]
 
-        price = float(indicators["Close"].iloc[-1])
+        price = float(last["Close"])
         prev_price = float(indicators["Close"].iloc[-2]) if len(indicators) > 1 else price
         daily_change = ((price - prev_price) / prev_price) * 100 if prev_price else 0.0
-        rsi = indicators["RSI"].iloc[-1] if "RSI" in indicators.columns else None
-        macd = indicators["MACD"].iloc[-1] if "MACD" in indicators.columns else None
-        atr = indicators["ATR"].iloc[-1] if "ATR" in indicators.columns else None
+        rsi = last.get("RSI")
+        macd = last.get("MACD")
+        atr = last.get("ATR")
+        try:
+            score = float(last.get("score"))
+            if pd.isna(score):
+                score = 0.0
+        except Exception:
+            score = 0.0
+        score = max(-1.0, min(1.0, round(score, 2)))
+
+        modules = strat_v2.modules_of(last)
+        entry_ok, block_reason = {}, {}
+        for side in ("LONG", "SHORT"):
+            ok, why = strat_v2.entry_filter_ok(last, side, price, params)
+            entry_ok[side] = bool(ok)
+            block_reason[side] = why
 
         bull_signals = ("Bullish", "Oversold bounce potential")
         bear_signals = ("Bearish", "Overbought pullback potential")
         bullish_count = sum(1 for p in patterns if p["signal"] in bull_signals)
         bearish_count = sum(1 for p in patterns if p["signal"] in bear_signals)
         neutral_count = sum(1 for p in patterns if p["signal"] not in bull_signals + bear_signals)
+        overall_trend = sentiment_from_trend(h)
 
-        overall_trend = sentiment_from_trend(hist)
-
-        bull_strength = sum(float(p.get("strength", 0.5)) for p in patterns if p["signal"] in bull_signals)
-        bear_strength = sum(float(p.get("strength", 0.5)) for p in patterns if p["signal"] in bear_signals)
-        denom = max(bull_strength + bear_strength, 0.5)
-        raw_score = (bull_strength - bear_strength) / denom
-        score = max(-1.0, min(1.0, raw_score))
-
-        if score >= 0.5:
+        if score >= 0.55:
             suggested_action = "STRONG BUY"
-        elif score > 0.1:
+        elif score >= 0.30:
             suggested_action = "BUY"
-        elif score < -0.5:
+        elif score <= -0.55:
             suggested_action = "STRONG SELL"
-        elif score < -0.1:
+        elif score <= -0.30:
             suggested_action = "SELL"
         else:
             suggested_action = "HOLD"
@@ -1376,8 +1527,12 @@ def analyze_history(hist: pd.DataFrame, symbol: str, asset_class: str, name: Opt
             "bearish_count": bearish_count,
             "neutral_count": neutral_count,
             "total_signals": len(patterns),
-            "score": round(score, 2),
+            "score": score,
             "suggested_action": suggested_action,
+            "modules": modules,
+            "entry_ok": entry_ok,
+            "block_reason": block_reason,
+            "strategy": strat_v2.STRATEGY_KEY,
             "history": indicators,
         }
     except Exception:
@@ -1385,13 +1540,13 @@ def analyze_history(hist: pd.DataFrame, symbol: str, asset_class: str, name: Opt
 
 
 def analyst_agent(symbol: str, asset_class: str, name: Optional[str] = None) -> dict:
-    """Main analyst agent: pulls data, computes indicators, detects patterns."""
+    """Main analyst agent: pulls 1y daily history, computes Strategy v2 signals."""
     ticker = fetch_ticker(symbol)
     if not ticker:
         return {"symbol": symbol, "error": f"Could not load {symbol}"}
 
     try:
-        hist = ticker.history(period="3mo", interval="1d")
+        hist = ticker.history(period="1y", interval="1d")
     except Exception:
         return {"symbol": symbol, "error": f"History fetch failed for {symbol}"}
 
@@ -1405,20 +1560,21 @@ def analyst_agent(symbol: str, asset_class: str, name: Optional[str] = None) -> 
         except Exception:
             name = symbol
 
-    res = analyze_history(hist, symbol, asset_class, name=name)
+    bench = _fetch_benchmark_histories("1y").get(strat_v2.benchmark_symbol(asset_class))
+    res = analyze_history(hist, symbol, asset_class, name=name, bench_hist=bench)
     if res is None:
         return {"symbol": symbol, "error": "Not enough history data"}
     return res
 
 
 def batch_scan(symbols_with_class: list[tuple[str, str]], chunk_size: int = 40, progress_cb=None) -> list[dict]:
-    """Fast batch scanner: download chunks of tickers at once via yfinance."""
-    # map symbol -> friendly name from our universe
+    """Fast batch scanner: download 1y daily candles in chunks + benchmark data once."""
     name_map = {}
     for cls, syms in ASSET_CLASSES.items():
         for sym, nm in syms:
             name_map.setdefault(sym, nm)
 
+    benchmarks = _fetch_benchmark_histories("1y")
     results = []
     total = len(symbols_with_class)
     for start in range(0, total, chunk_size):
@@ -1427,7 +1583,7 @@ def batch_scan(symbols_with_class: list[tuple[str, str]], chunk_size: int = 40, 
         data = None
         try:
             data = yf.download(
-                tickers=syms, period="3mo", interval="1d",
+                tickers=syms, period="1y", interval="1d",
                 group_by="ticker", threads=True, progress=False, auto_adjust=True,
             )
             if data is not None and data.empty:
@@ -1448,12 +1604,12 @@ def batch_scan(symbols_with_class: list[tuple[str, str]], chunk_size: int = 40, 
             except Exception:
                 hist = None
 
+            bench = benchmarks.get(strat_v2.benchmark_symbol(cls))
             if hist is not None and not hist.empty:
-                res = analyze_history(hist, sym, cls, name=name_map.get(sym, sym))
+                res = analyze_history(hist, sym, cls, name=name_map.get(sym, sym), bench_hist=bench)
                 if res is not None:
                     results.append(res)
             else:
-                # fallback to single ticker fetch
                 single = analyst_agent(sym, cls, name=name_map.get(sym))
                 if not single.get("error"):
                     results.append(single)
@@ -1466,7 +1622,8 @@ def batch_scan(symbols_with_class: list[tuple[str, str]], chunk_size: int = 40, 
     return results
 
 
-# ─── Risk Manager Agent (Agent 3) ──────────────────────────────────────
+# ═══ Risk Manager Agent (Agent 3) ═════════════════════════════════════════
+
 
 def risk_manager(position: dict) -> dict:
     """Validate trade proposal against risk rules."""
@@ -1484,18 +1641,18 @@ def risk_manager(position: dict) -> dict:
     if action == "BUY":
         if atr_val and atr_val > 0:
             recommended_sl = entry_price - (2 * atr_val)
-            recommended_tp = entry_price + (3 * atr_val)  # 1.5R reward
+            recommended_tp = entry_price + (4 * atr_val)  # 2R reward
             stop_pct = abs(recommended_sl - entry_price) / entry_price * 100
         else:
             recommended_sl = entry_price * 0.97
-            recommended_tp = entry_price * 1.045
+            recommended_tp = entry_price * 1.06
             stop_pct = 3.0
 
         if recommended_sl > entry_price:
             issues.append("Stop loss must be below entry for LONG")
         if stop_pct < 1:
             issues.append(f"Stop loss too tight ({stop_pct:.1f}%) — use at least 2-5%")
-        if stop_pct > 10:
+        if stop_pct > 12:
             issues.append(f"Stop loss too wide ({stop_pct:.1f}%) — tighten for better risk management")
 
         recommendations["stop_loss"] = round(recommended_sl, 4)
@@ -1505,11 +1662,11 @@ def risk_manager(position: dict) -> dict:
     elif action == "SELL":
         if atr_val and atr_val > 0:
             recommended_sl = entry_price + (2 * atr_val)
-            recommended_tp = entry_price - (3 * atr_val)
+            recommended_tp = entry_price - (4 * atr_val)
             stop_pct = abs(recommended_sl - entry_price) / entry_price * 100
         else:
             recommended_sl = entry_price * 1.03
-            recommended_tp = entry_price * 0.955
+            recommended_tp = entry_price * 0.94
             stop_pct = 3.0
 
         if recommended_sl < entry_price:
@@ -1885,9 +2042,10 @@ def auto_cycle(settings: dict, capital: float, progress_cb=None) -> dict:
 
     try:
         persisted = load_auto_state()
+        effective = report.get("effective_settings") or settings
         for k in DEFAULT_AUTO_SETTINGS:
-            if k not in ("last_run", "last_report") and k in settings:
-                persisted[k] = settings[k]
+            if k not in ("last_run", "last_report") and k in effective:
+                persisted[k] = effective[k]
         persisted["capital"] = float(capital)
         persisted["last_run"] = report["run_at"]
         persisted["last_report"] = report
@@ -1902,32 +2060,121 @@ def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict
     now = datetime.now()
     settings = dict(settings)
     capital = float(capital)
+    params = strat_v2.params_with_defaults(_strategy_settings(settings))
+    logs = []
+    positions = load_positions()
+    closed_df = load_closed_trades()
+    closed_records = []
+    migrated = False
 
-    # 1) Choose scan universe (spread across asset classes when scope = all)
+    # 0) One-time upgrade from v1 pattern strategy: close legacy positions at live prices
+    try:
+        ver = int(settings.get("strategy_version", STRATEGY_VERSION) or STRATEGY_VERSION)
+    except Exception:
+        ver = STRATEGY_VERSION
+    if strategy_upgrade_needed() or ver < STRATEGY_VERSION:
+        migrated = True
+        if positions:
+            syms = [p.symbol for p in positions]
+            pxs = fetch_live_prices(syms)
+            miss = [s for s in syms if s not in pxs]
+            if miss:
+                pxs.update(fetch_latest_prices(miss))
+            recs = []
+            for p in positions:
+                px = pxs.get(p.symbol) or p.current_price or p.entry_price
+                rec = _closed_record_from_position(p, px, "STRATEGY UPGRADE")
+                recs.append(rec)
+                logs.append(
+                    f"CLOSED {p.symbol} ({p.side}) — STRATEGY UPGRADE @ ${float(px):,.4f} | "
+                    f"P&L ${rec['pnl_usd']:+,.2f}"
+                )
+            closed_df = pd.concat([closed_df, pd.DataFrame(recs)], ignore_index=True) if not closed_df.empty \
+                else pd.DataFrame(recs)
+            save_csv(closed_df, CLOSED_CSV)
+            closed_records = list(recs)
+            positions = []
+            save_positions(positions)
+        logs.append("Strategy engine upgraded to v2 (multi-signal): momentum + flow proxies + volatility + "
+                    "market regime, long-only default, ATR stops, 20-bar time exit")
+        settings.update({k: DEFAULT_AUTO_SETTINGS[k] for k in _V2_STRATEGY_KEYS if k in DEFAULT_AUTO_SETTINGS})
+        params = strat_v2.params_with_defaults(_strategy_settings(settings))
+
+    # 1) Choose scan universe (spread across asset classes; always include open positions)
     scope = settings.get("scope", "All asset classes")
     try:
         limit = int(settings.get("scan_limit", 60))
     except Exception:
         limit = 60
     targets = build_scan_targets(scope, limit)
+    seen = {s for s, _ in targets}
+    for p in positions:
+        if p.symbol not in seen:
+            targets.append((p.symbol, _class_of_symbol(p.symbol, _position_class(p) or "Custom")))
+            seen.add(p.symbol)
 
-    # 2) Scan markets (Scanner + Technical Analyst agents)
+    # 2) Scan markets (Scanner + Strategy v2 Analyst)
     scan_results = batch_scan(targets, chunk_size=40, progress_cb=progress_cb)
     price_map = {r["symbol"]: r["price"] for r in scan_results if not r.get("error") and r.get("price")}
     analysis_map = {r["symbol"]: r for r in scan_results if not r.get("error")}
 
-    positions = load_positions()
-    closed_df = load_closed_trades()
-
-    # 3) Refresh prices for open positions not covered by the scan
-    missing = [p.symbol for p in positions if p.symbol not in price_map]
-    if missing:
-        price_map.update(fetch_latest_prices(missing))
+    # 3) Refresh open positions with LIVE prices (fall back to daily close) so equity and exits are
+    #    never computed from stale stored prices (previously caused alternating equity snapshots).
+    if positions:
+        syms = [p.symbol for p in positions]
+        live_px = fetch_live_prices(syms)
+        miss = [s for s in syms if s not in live_px]
+        if miss:
+            live_px.update(fetch_latest_prices(miss))
+        price_map.update({s: px for s, px in live_px.items() if px})
 
     # 4) Trader / Risk: manage open positions (stop-loss, take-profit)
-    positions, closed_records, logs = manage_open_positions(positions, price_map)
-    if closed_records:
-        closed_df = pd.concat([closed_df, pd.DataFrame(closed_records)], ignore_index=True)
+    positions, sl_records, mgmt_logs = manage_open_positions(positions, price_map)
+    logs.extend(mgmt_logs)
+    if sl_records:
+        closed_records = list(closed_records) + list(sl_records)
+        closed_df = pd.concat([closed_df, pd.DataFrame(sl_records)], ignore_index=True)
+        save_csv(closed_df, CLOSED_CSV)
+
+    # 4b) Exit-on-flip + max holding period (same rules as the backtest)
+    try:
+        max_hold = max(0, int(settings.get("max_hold_bars", 20) or 0))
+    except Exception:
+        max_hold = 20
+    exit_on_flip = bool(settings.get("exit_on_flip", True))
+    flip_thr = float(settings.get("flip_threshold", 0.0) or 0.0)
+    remaining, extra_closed = [], []
+    for p in positions:
+        px = price_map.get(p.symbol) or p.current_price
+        if px and px > 0:
+            p.current_price = float(px)
+        reason = None
+        held = _bars_held_live(p, now)
+        r = analysis_map.get(p.symbol)
+        if exit_on_flip and held >= 2 and r and r.get("score") is not None:
+            try:
+                sc = float(r.get("score"))
+                if p.side == "LONG" and sc < -flip_thr:
+                    reason = "SIGNAL EXIT"
+                elif p.side == "SHORT" and sc > flip_thr:
+                    reason = "SIGNAL EXIT"
+            except Exception:
+                pass
+        if reason is None and max_hold > 0 and held >= max_hold:
+            reason = "TIME EXIT"
+        if reason:
+            rec = _closed_record_from_position(p, p.current_price, reason)
+            extra_closed.append(rec)
+            logs.append(
+                f"CLOSED {p.symbol} ({p.side}) — {reason} @ ${p.current_price:,.4f} | "
+                f"P&L ${rec['pnl_usd']:+,.2f}"
+            )
+        else:
+            remaining.append(p)
+    if extra_closed:
+        closed_records = list(closed_records) + extra_closed
+        positions = remaining
+        closed_df = pd.concat([closed_df, pd.DataFrame(extra_closed)], ignore_index=True)
         save_csv(closed_df, CLOSED_CSV)
 
     # 5) Analyst: pick new opportunities
@@ -1936,61 +2183,78 @@ def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict
     cash = eq["cash"]
     open_symbols = {p.symbol for p in positions}
     try:
-        min_score = abs(float(settings.get("min_score", 0.35)))
+        min_score = abs(float(settings.get("min_score", 0.55)))
     except Exception:
-        min_score = 0.35
-    allow_shorts = bool(settings.get("allow_shorts", True))
+        min_score = 0.55
+    allow_shorts = bool(settings.get("allow_shorts", False))
     try:
         max_positions = int(settings.get("max_positions", 5))
     except Exception:
         max_positions = 5
     risk_pct = float(settings.get("risk_per_trade_pct", 1.0))
     max_pos_pct = float(settings.get("max_position_pct", 20.0))
+    try:
+        max_crypto = int(settings.get("max_crypto_positions", 1) or 0)
+    except Exception:
+        max_crypto = 1
 
-    candidates = []
+    candidates, skipped = [], []
     for r in scan_results:
         if r.get("error") or r["symbol"] in open_symbols:
             continue
         score = float(r.get("score", 0) or 0)
         action = r.get("suggested_action", "HOLD")
+        entry_ok = r.get("entry_ok") or {}
+        block = r.get("block_reason") or {}
         if score >= min_score and action in ("BUY", "STRONG BUY"):
+            if entry_ok and not entry_ok.get("LONG", True):
+                skipped.append(f"{r['symbol']}: LONG blocked ({block.get('LONG', 'filter')})")
+                continue
             candidates.append(("BUY", score, r))
         elif allow_shorts and score <= -min_score and action in ("SELL", "STRONG SELL"):
+            if entry_ok and not entry_ok.get("SHORT", True):
+                skipped.append(f"{r['symbol']}: SHORT blocked ({block.get('SHORT', 'filter')})")
+                continue
             candidates.append(("SELL", score, r))
     candidates.sort(key=lambda c: abs(c[1]), reverse=True)
 
-    opened, skipped = [], []
+    opened = []
     for action, score, r in candidates:
         if len(positions) >= max_positions:
             break
         sym = r["symbol"]
         if any(p.symbol == sym for p in positions):
             continue
+        cls = r.get("asset_class", "")
+        if cls == "Crypto" and sum(1 for p in positions if _position_class(p) == "Crypto") >= max_crypto:
+            skipped.append(f"{sym}: max crypto positions ({max_crypto}) reached")
+            continue
         entry = float(r["price"])
         if entry <= 0:
             continue
+        atr_val = float(r.get("atr") or 0)
         proposal = {
-            "symbol": sym,
-            "action": action,
-            "entry_price": entry,
-            "price": entry,
-            "score": score,
-            "atr": r.get("atr") or 0,
+            "symbol": sym, "action": action, "entry_price": entry, "price": entry,
+            "score": score, "atr": atr_val,
         }
         risk_info = risk_manager(proposal)
         if not risk_info.get("approved"):
             skipped.append(f"{sym}: risk manager rejected ({'; '.join(risk_info.get('issues', []))})")
             continue
         recs = risk_info.get("recommendations", {})
-        sl = recs.get("stop_loss")
-        tp = recs.get("take_profit")
+        side = "LONG" if action == "BUY" else "SHORT"
+        if atr_val > 0:
+            sl, tp = strat_v2.atr_stops(entry, atr_val, side, params)
+            rr = abs(tp - entry) / max(abs(entry - sl), 1e-9)
+        else:
+            sl, tp = recs.get("stop_loss"), recs.get("take_profit")
+            rr = recs.get("risk_reward_ratio", 0)
         if not sl or not tp:
             skipped.append(f"{sym}: no stop/target")
             continue
-        rr = recs.get("risk_reward_ratio", 0)
         try:
             if float(rr) < 1.2:
-                skipped.append(f"{sym}: risk/reward {rr}R too low")
+                skipped.append(f"{sym}: risk/reward {rr:.2f}R too low")
                 continue
         except Exception:
             pass
@@ -2000,17 +2264,12 @@ def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict
             skipped.append(f"{sym}: position size too small / no cash")
             continue
 
-        side = "LONG" if action == "BUY" else "SHORT"
-        patterns = r.get("patterns_detected") or []
-        setup = ", ".join(pt.get("pattern", "") for pt in patterns[:2]) if patterns else "Multi-signal"
+        modules = r.get("modules") or {}
+        setup = (f"Mom {modules.get('momentum', 0):+.2f} · Flow {modules.get('orderflow', 0):+.2f} · "
+                 f"Regime {modules.get('regime', 0):+.2f}")
         new_pos = Position(
-            symbol=sym,
-            side=side,
-            entry_price=round(entry, 6),
-            quantity=round(qty, 8),
-            stop_loss=float(sl),
-            take_profit=float(tp),
-            current_price=entry,
+            symbol=sym, side=side, entry_price=round(entry, 6), quantity=round(qty, 8),
+            stop_loss=float(sl), take_profit=float(tp), current_price=entry,
             date_entered=now.strftime("%Y-%m-%d %H:%M"),
             entry_reason=f"{r.get('asset_class', 'N/A')} | Score: {score:.2f} | {setup}",
         )
@@ -2020,20 +2279,25 @@ def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict
         opened.append({
             "symbol": sym, "side": side, "entry": entry, "quantity": qty,
             "cost_usd": round(cost, 2), "stop_loss": float(sl), "take_profit": float(tp),
-            "score": score, "rr": rr, "setup": setup, "asset_class": r.get("asset_class", ""),
+            "score": score, "rr": round(float(rr), 2), "setup": setup,
+            "asset_class": r.get("asset_class", ""),
         })
         logs.append(
-            f"🟢 OPENED {side} {sym} @ ${entry:,.4f} | size ${cost:,.2f} | "
+            f"OPENED {side} {sym} @ ${entry:,.4f} | size ${cost:,.2f} | "
             f"SL ${float(sl):,.4f} | TP ${float(tp):,.4f} | score {score:+.2f}"
         )
 
     # 6) Persist
     save_positions(positions)
     eq = compute_equity(positions, capital, closed_df)
-    append_equity_snapshot(now, positions, eq)
+    if closed_records or opened or migrated or equity_snapshot_due(SNAPSHOT_MIN_INTERVAL_MIN / 2.0):
+        append_equity_snapshot(now, positions, eq)
 
     report = {
         "run_at": now_iso_utc(),
+        "strategy": strat_v2.STRATEGY_KEY,
+        "strategy_version": STRATEGY_VERSION,
+        "migrated": migrated,
         "scanned": len(scan_results),
         "universe": len(targets),
         "opened": opened,
@@ -2042,6 +2306,8 @@ def _auto_cycle_locked(settings: dict, capital: float, progress_cb=None) -> dict
         "logs": logs,
         "equity": eq,
         "positions": len(positions),
+        "effective_settings": {k: settings[k] for k in DEFAULT_AUTO_SETTINGS
+                               if k in settings and k not in ("last_run", "last_report")},
     }
     return report
 
@@ -2178,6 +2444,12 @@ def run_backtest(data: dict, settings: dict, capital: float) -> dict:
     with the bar's High/Low; if SL and TP are both touched in one bar, SL is assumed first.
     """
     capital = float(capital)
+    if str(settings.get("strategy", STRATEGY_KEY)) == STRATEGY_KEY:
+        class_map = {}
+        for _cls, _syms in ASSET_CLASSES.items():
+            for _sym, _nm in _syms:
+                class_map.setdefault(_sym, _cls)
+        return strat_v2.run_backtest_v2(data, dict(settings), capital, class_map=class_map)
     min_score = abs(float(settings.get("min_score", 0.35)))
     allow_shorts = bool(settings.get("allow_shorts", True))
     try:
@@ -2548,8 +2820,8 @@ def plot_chart(analysis: dict):
         low=hist["Low"], close=hist["Close"], name="Price",
     ), row=1, col=1)
 
-    # Moving averages
-    cols = [col for col in hist.columns if col.startswith("MA")]
+    # Moving averages (only MA10/20/50/200 — not MACD or slope columns)
+    cols = [col for col in hist.columns if re.fullmatch(r"MA\d+", str(col))]
     colors_ma = ["#2196F3", "#FF9800", "#9C27B0", "#4CAF50", "#E91E63"]
     for i, col in enumerate(cols):
         if all(hist[col].notna()):
@@ -2734,7 +3006,7 @@ def _render_app():
     with tab_auto:
         st.header("🤖 Auto-Pilot — Autonomous Agent Desk")
         st.markdown(
-            "The agents do the work themselves: **Scanner** finds setups → **Analyst** scores charts & patterns → "
+            "The agents do the work themselves: **Scanner** finds setups → **Analyst** runs the Strategy v2 multi-signal engine (momentum + flow proxies + volatility + market regime) → "
             "**Risk Manager** validates SL/TP & position size → **Trader** opens paper trades → "
             "**Portfolio Manager** auto-closes on stop-loss / take-profit and logs every result. "
             "All money and trades are **fictional**."
@@ -2895,7 +3167,7 @@ def _render_app():
                 cur_limit = min(limit_opts, key=lambda x: abs(x - cur_limit))
                 scan_limit = st.select_slider("Max symbols per cycle", options=limit_opts, value=cur_limit)
                 min_score = st.slider("Min |score| to trade", 0.10, 0.90,
-                                      float(auto_state.get("min_score", 0.35)), 0.05)
+                                      float(auto_state.get("min_score", 0.55)), 0.05)
             with c2:
                 risk_pct = st.number_input("Risk per trade (% of equity)", min_value=0.1, max_value=10.0,
                                            value=float(auto_state.get("risk_per_trade_pct", 1.0)), step=0.1)
@@ -2903,9 +3175,14 @@ def _render_app():
                                                 value=int(auto_state.get("max_positions", 5)), step=1)
                 max_pos_pct = st.number_input("Max % equity per position", min_value=1.0, max_value=100.0,
                                               value=float(auto_state.get("max_position_pct", 20.0)), step=1.0)
+                max_hold_bars = st.number_input("Max holding bars (0 = off, 20 = ~4 weeks)",
+                                                min_value=0, max_value=250,
+                                                value=int(auto_state.get("max_hold_bars", 20)), step=1)
             with c3:
                 allow_shorts = st.checkbox("Allow short selling (SELL signals)",
-                                           value=bool(auto_state.get("allow_shorts", True)))
+                                           value=bool(auto_state.get("allow_shorts", False)))
+                max_crypto = st.number_input("Max crypto positions", min_value=0, max_value=10,
+                                             value=int(auto_state.get("max_crypto_positions", 1)), step=1)
                 enabled = st.checkbox("Auto-run when due", value=bool(auto_state.get("enabled", True)))
                 interval_opts = [15, 30, 60, 120, 240, 720, 1440]
                 cur_int = int(auto_state.get("interval_min", 60))
@@ -2920,6 +3197,8 @@ def _render_app():
             "scope": scope, "scan_limit": int(scan_limit), "min_score": float(min_score),
             "risk_per_trade_pct": float(risk_pct), "max_positions": int(max_positions),
             "max_position_pct": float(max_pos_pct), "allow_shorts": bool(allow_shorts),
+            "max_hold_bars": int(max_hold_bars), "max_crypto_positions": int(max_crypto),
+            "strategy": STRATEGY_KEY, "strategy_version": STRATEGY_VERSION,
             "enabled": bool(enabled), "interval_min": int(interval_min),
             "live_refresh_sec": int(live_sec),
         })
@@ -2944,8 +3223,8 @@ def _render_app():
         cw = cloud_worker_info()
         cloud_worker_recent = bool(cw.get("recent"))
         last_run = new_settings.get("last_run")
-        due = False
-        if new_settings.get("enabled") and not read_only and not cloud_worker_recent:
+        due = (not read_only) and strategy_upgrade_needed()
+        if not due and new_settings.get("enabled") and not read_only and not cloud_worker_recent:
             last_dt = parse_ts(last_run)
             if last_dt is None:
                 due = True
@@ -3152,6 +3431,9 @@ def _render_app():
                     "RSI": f"{r['rsi']}" if r.get('rsi') else "—",
                     "Trend": r["trend"],
                     "Score": r["score"],
+                    "Mom": (r.get("modules") or {}).get("momentum"),
+                    "Order-flow": (r.get("modules") or {}).get("orderflow"),
+                    "Regime": (r.get("modules") or {}).get("regime"),
                     "Action": r["suggested_action"],
                     "Setup": r.get("patterns_detected", [{}])[0].get("pattern", "—") if r.get("patterns_detected") else "—",
                     "Class": r["asset_class"],
@@ -3215,6 +3497,28 @@ def _render_app():
                     icon = {"Bullish": "🟢", "Bearish": "🔴", "Neutral": "⚪",
                             "Oversold bounce potential": "🟡", "Overbought pullback potential": "🟠"}.get(
                         pat["signal"], "⚫")
+                # Strategy v2 module scores
+                if analysis.get("modules"):
+                    st.subheader("Strategy v2 Module Scores")
+                    _mods = analysis.get("modules") or {}
+                    st.dataframe(pd.DataFrame([{
+                        "Momentum": _mods.get("momentum"),
+                        "Order-flow proxy": _mods.get("orderflow"),
+                        "Volume flow": _mods.get("flow"),
+                        "Volatility": _mods.get("volatility"),
+                        "Reversal": _mods.get("reversal"),
+                        "Market regime": _mods.get("regime"),
+                        "Composite score": analysis.get("score"),
+                    }]), use_container_width=True, hide_index=True)
+                    _ok = analysis.get("entry_ok") or {}
+                    _why = analysis.get("block_reason") or {}
+                    if _ok:
+                        st.caption(
+                            "Entry filter — LONG: " + ("PASS" if _ok.get("LONG") else "BLOCKED (" + str(_why.get("LONG", "")) + ")")
+                            + " | SHORT: " + ("PASS" if _ok.get("SHORT") else "BLOCKED (" + str(_why.get("SHORT", "")) + ")")
+                            + " | router requires momentum + order-flow agreement, ATR% 0.8–12%, regime filter."
+                        )
+
                     st.markdown(f"- {icon} **{pat['pattern']}** — *{pat['signal']}* (strength: {pat['strength']:.0%}) — {pat['description']}")
 
                 # ── Trade Proposal Panel ───
@@ -3347,9 +3651,9 @@ def _render_app():
     with tab_bt:
         st.header("🧪 Strategy Backtest — does the agent actually work?")
         st.markdown(
-            "Replays the **same signals, risk rules and SL/TP logic as Auto-Pilot** on historical daily candles "
+            "Replays the **same Strategy v2 signals, router filters, ATR stops and exit rules as Auto-Pilot** on historical daily candles "
             "(free Yahoo Finance data). Signals are evaluated at the close and entered at the **next open** "
-            "(no lookahead). If stop-loss and take-profit are both touched in the same bar, **stop-loss is assumed first** "
+            "(no lookahead). Fees + slippage are charged on every fill in v2. If stop-loss and take-profit are both touched in the same bar, **stop-loss is assumed first** "
             "(conservative). Trades still open at the end are marked at the last close."
         )
 
@@ -3380,11 +3684,11 @@ def _render_app():
                 bt_period = st.selectbox("History period", ["6mo", "1y", "2y", "5y"], index=2, key="bt_period")
             with s2:
                 bt_min_score = st.slider("Min |score| to trade", 0.10, 0.90,
-                                         float(st.session_state.auto_state.get("min_score", 0.35)), 0.05,
+                                         float(st.session_state.auto_state.get("min_score", 0.55)), 0.05,
                                          key="bt_min_score")
             with s3:
                 bt_shorts = st.checkbox("Allow shorts",
-                                        value=bool(st.session_state.auto_state.get("allow_shorts", True)),
+                                        value=bool(st.session_state.auto_state.get("allow_shorts", False)),
                                         key="bt_shorts")
             with s4:
                 bt_risk = st.number_input("Risk % / trade", min_value=0.1, max_value=10.0,
@@ -3398,18 +3702,41 @@ def _render_app():
                 bt_maxpct = st.number_input("Max % equity / position", min_value=1.0, max_value=100.0,
                                             value=float(st.session_state.auto_state.get("max_position_pct", 20.0)),
                                             step=1.0, key="bt_maxpct")
-            s7, s8, s9 = st.columns(3)
+            s7, s8, s9, s10 = st.columns(4)
             with s7:
                 bt_slip = st.number_input("Slippage (bps per side)", min_value=0.0, max_value=100.0,
                                           value=5.0, step=1.0, key="bt_slip",
                                           help="5 bps = 0.05% adverse price on entry and exit (covers spread/fees).")
             with s8:
                 bt_hold = st.number_input("Max holding days (0 = until SL/TP)", min_value=0, max_value=250,
-                                          value=0, step=1, key="bt_hold")
+                                          value=int(st.session_state.auto_state.get("max_hold_bars", 20)),
+                                          step=1, key="bt_hold")
             with s9:
                 st.write("")
                 st.caption(f"Starting capital: **${float(st.session_state.capital):,.0f}** (from sidebar) · "
                            f"no leverage, one position per symbol at a time.")
+            with s10:
+                bt_strategy = st.selectbox(
+                    "Strategy engine",
+                    ["v2 Multi-Signal (live)", "v1 Classic Patterns (legacy)"],
+                    index=0, key="bt_strategy",
+                )
+            s11, s12, s13, s14, s15 = st.columns(5)
+            with s11:
+                bt_sl = st.number_input("Stop loss (x ATR)", min_value=0.5, max_value=10.0,
+                                        value=2.0, step=0.25, key="bt_sl")
+            with s12:
+                bt_tp = st.number_input("Take profit (x ATR)", min_value=0.5, max_value=20.0,
+                                        value=4.0, step=0.25, key="bt_tp")
+            with s13:
+                bt_trail = st.number_input("Trailing stop (x ATR, 0 = off)", min_value=0.0, max_value=10.0,
+                                           value=0.0, step=0.25, key="bt_trail")
+            with s14:
+                bt_fee = st.number_input("Fee bps/side (stocks)", min_value=0.0, max_value=100.0,
+                                         value=5.0, step=1.0, key="bt_fee")
+            with s15:
+                bt_crypto_fee = st.number_input("Fee bps/side (crypto)", min_value=0.0, max_value=100.0,
+                                                value=10.0, step=1.0, key="bt_cfee")
 
         if st.button("▶️ Run Backtest", type="primary", key="bt_run"):
             if not bt_symbols:
@@ -3417,12 +3744,21 @@ def _render_app():
             else:
                 with st.spinner(f"Downloading {bt_period} daily candles for {len(bt_symbols)} symbols and simulating..."):
                     try:
-                        bt_data = download_backtest_history(tuple(bt_symbols), bt_period)
+                        _bench = [b for b in ("SPY", "BTC-USD") if b not in bt_symbols]
+                        bt_data = download_backtest_history(tuple(list(bt_symbols) + _bench), bt_period)
+                        _is_v2 = str(bt_strategy).startswith("v2")
                         bt_settings = {
                             "period": bt_period, "min_score": float(bt_min_score),
                             "allow_shorts": bool(bt_shorts), "max_positions": int(bt_maxpos),
                             "risk_per_trade_pct": float(bt_risk), "max_position_pct": float(bt_maxpct),
                             "slippage_bps": float(bt_slip), "max_hold_bars": int(bt_hold),
+                            "strategy": STRATEGY_KEY if _is_v2 else "classic_v1",
+                            "_trade_symbols": list(bt_symbols),
+                            "sl_atr": float(bt_sl), "tp_atr": float(bt_tp),
+                            "trail_atr": float(bt_trail), "fee_bps": float(bt_fee),
+                            "crypto_fee_bps": float(bt_crypto_fee),
+                            "max_crypto_positions": int(st.session_state.auto_state.get("max_crypto_positions", 1)),
+                            "regime_filter": True, "require_agreement": True, "exit_on_flip": True,
                         }
                         bt_res = run_backtest(bt_data, bt_settings, float(st.session_state.capital))
                         bt_res["requested"] = list(bt_symbols)
@@ -3461,6 +3797,21 @@ def _render_app():
                     st.metric("Profit Factor", pf_txt if stats.get("n_trades") else "—")
                 with k6:
                     st.metric("Max Drawdown", f"{stats.get('max_dd_pct', 0):.2f}%")
+
+                p1, p2, p3, p4 = st.columns(4)
+                with p1:
+                    st.metric("CAGR", f"{stats.get('cagr_pct', 0):.1f}%" if "cagr_pct" in stats else "n/a")
+                with p2:
+                    st.metric("Sharpe", f"{stats.get('sharpe', 0):.2f}" if "sharpe" in stats else "n/a")
+                with p3:
+                    st.metric("SPY Buy & Hold", f"{stats.get('spy_buy_hold_pct', 0):+.2f}%"
+                              if "spy_buy_hold_pct" in stats else "n/a")
+                with p4:
+                    st.metric("BTC Buy & Hold", f"{stats.get('btc_buy_hold_pct', 0):+.2f}%"
+                              if "btc_buy_hold_pct" in stats else "n/a")
+                if stats.get("yearly_returns"):
+                    st.caption("Yearly returns: " + " | ".join(
+                        f"{y}: {v:+.1f}%" for y, v in stats["yearly_returns"].items()))
 
                 l1, l2, l3, l4, l5, l6 = st.columns(6)
                 with l1:
@@ -3562,7 +3913,7 @@ def _render_app():
                     st.info("No trades were generated for these symbols/settings in this period. "
                             "Try lowering Min |score|, enabling shorts, or a longer period.")
 
-                st.caption("⚠️ Backtest assumptions: daily candles, next-open fills, slippage/side, no leverage, "
+                st.caption("⚠️ Backtest assumptions: daily candles, next-open fills (no lookahead), slippage + fees per side in v2, no leverage, "
                            "SL assumed first when SL & TP are touched in the same bar, no dividends/funding/borrow costs. "
                            "Past simulated performance does not guarantee future paper results.")
 

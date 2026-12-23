@@ -55,6 +55,18 @@ Your app will be live at something like: `https://paper-trader.streamlit.app`
   `equity_history.csv`, `auto_state.json`, `worker_heartbeat.json`).
 - For local-only mode without cloud sync: set `SYNC_DISABLED=1` before starting Streamlit / worker.
 
+## Strategy v2 (automatic on deploy)
+
+The Auto-Pilot, Scanner and Backtest now use the **Strategy v2 multi-signal engine** (`strategy_v2.py`):
+momentum/trend + daily order-flow proxy + volume-flow proxy + volatility filter + SPY/BTC market regime,
+combined by a router (long-only default, min score 0.55, ATR 2x stop / 4x target, 20-bar time exit).
+It is honest about its limits (free daily data only, no real order book / on-chain whales / arbitrage) and
+the backtest includes fees + slippage and compares against SPY/BTC buy & hold.
+
+On the first cloud worker cycle after this deploy, legacy v1 positions are closed at live prices with
+reason `STRATEGY UPGRADE`, then v2 starts with its default settings. The worker may take up to ~5 minutes
+to tick after the push; the Streamlit app will show the migrated history automatically.
+
 ---
 
 ## 🏗️ What You Built — Full Agent Architecture

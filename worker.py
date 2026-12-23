@@ -154,7 +154,14 @@ def cloud_once(tick_seconds: int = 300, no_scan: bool = False) -> dict:
         f"busy={tick.get('busy', False)}")
 
     cycle_done = False
-    if not no_scan:
+    if not no_scan and core.strategy_upgrade_needed():
+        log("Strategy upgrade pending - running Auto-Pilot cycle to migrate to v2 ...")
+        try:
+            run_cycle(tick_seconds, source="cloud")
+            cycle_done = True
+        except Exception as e:
+            log(f"Cycle error: {type(e).__name__}: {e}")
+    elif not no_scan:
         settings = core.load_auto_state()
         if _cycle_due(settings):
             log("⏰ Auto-Pilot cycle due — running full scan ...")
