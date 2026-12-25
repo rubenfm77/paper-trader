@@ -1,4 +1,4 @@
 symbol,side,entry_price,quantity,stop_loss,take_profit,current_price,date_entered,entry_reason
 HAE,LONG,135.085,14.70326091,128.33700000000002,148.58100000000002,135.10000610351562,2026-12-23 15:41,Stocks | Score: 0.55 | Mom +0.90 · Flow +0.39 · Regime +0.03
 HO.PA,LONG,283.2,7.00808616,270.4622,308.6756,283.1000061035156,2026-12-23 17:56,Global Stocks | Score: 0.55 | Mom +0.80 · Flow +0.63 · Regime +0.05
-RAL,LONG,80.6,16.93810125,74.7372,92.3256,80.6,2026-12-25 04:45,Stocks | Score: 0.62 | Mom +0.91 · Flow +0.75 · Regime +0.14
+RAL,LONG,80.6,16.93810125,74.7372,92.3256,80.6,2026-12-25 04:50,Stocks | Score: 0.62 | Mom +0.91 · Flow +0.75 · Regime +0.14
