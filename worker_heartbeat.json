@@ -1,9 +1,9 @@
 {
-  "at": "2026-12-28T11:48:41+00:00",
+  "at": "2026-12-28T12:08:33+00:00",
   "pid": 2421,
   "tick": 300,
   "open_positions": 3,
-  "equity": 9945.7,
-  "last_mode": "cycle",
+  "equity": 9947.81,
+  "last_mode": "monitor",
   "source": "cloud"
 }
