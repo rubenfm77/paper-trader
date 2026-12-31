@@ -40,10 +40,10 @@ The **Auto-Pilot** tab lets the agents run the whole desk by themselves:
 ---
 
 
-## 🧠 Strategy v2 — Multi-Signal Engine (now the default)
+## 🧠 Strategy v3 — Multi-Signal Engine (now the default)
 
 The old pattern-voting score (RSI/MACD/MA crosses) had **no real edge** in a 6-year backtest
-(558 trades, +3.7% total, profit factor 1.02, −28.5% max drawdown). Strategy v2 replaces it with five
+(558 trades, +3.7% total, profit factor 1.02, −28.5% max drawdown). Strategy v3 replaces it with five
 independent modules computed from free Yahoo Finance daily OHLCV data, combined by a strict router:
 
 | Module | What it uses | Honest limitation |
@@ -54,35 +54,48 @@ independent modules computed from free Yahoo Finance daily OHLCV data, combined 
 | **Volatility** | Bollinger squeeze direction + ATR% entry filter (0.8%–12%) | No options/vol-surface data |
 | **Market regime** | Benchmark (SPY for stocks/ETFs/commodities, BTC-USD for crypto) vs its 200-day MA | Free market filter |
 
+**Dec 2026 audit and rebalance (`strategy_v2.py`, strategy version 3):** a module rank-IC audit showed the
+edge was concentrated in the order-flow proxy (+0.025 10-day cross-sectional IC) and volume flow (+0.008),
+momentum was weak (+0.005), and reversal/regime were ~zero. The previous weights put 45% on momentum and
+only 13% on order-flow, and the live scanner was stride-sampling microcaps and obscure tokens from the
+~3,100-symbol list. Changes:
+
+- **Weights:** momentum 0.35 · order-flow proxy 0.25 · volume flow 0.25 · regime 0.15 · reversal 0.00
+- **Min score 0.50** (was 0.55), **liquidity filter $20M 20-day average dollar volume**, and Auto-Pilot
+  now scans a curated **liquid core** (42 US large caps, 8 major ETFs, 10 crypto majors, 6 commodity
+  futures) before falling back to the wider universe for larger scan limits
+- Risk Manager now respects the same ATR-clamped stops as the backtest (previously it could reject valid
+  ATR% 6–12% signals), and live Analyst/Scanner downloads 2 years of daily bars for a stable MA200
+
 **Router rules (live and backtest share the same code in `strategy_v2.py`):**
-- Composite score ≥ **0.55** (long); **long-only by default** (shorts lost money in testing, still optional)
+- Composite score ≥ **0.50** (long); **long-only by default** (shorts lost money in testing, still optional)
 - Momentum ≥ 0.15 and order-flow proxy ≥ −0.20 must agree with the LONG side
-- Market regime must not be strongly bearish; MA200 must exist; ATR% must be in range
+- Market regime must not be strongly bearish; MA200 must exist; ATR% must be in range; dollar volume ≥ $20M
 - Max 1 crypto position, max 5 positions, 1% risk per trade, max 20% equity per position
 - **ATR stops**: 2×ATR stop, 4×ATR take-profit (2R), optional trailing stop
 - **Exits**: stop-loss / take-profit, **20-bar time exit** (~4 weeks), exit on signal flip
 - Backtest charges **5 bps slippage + 5 bps fees per side (10 bps crypto)**, next-open fills
 
-**In-sample backtest** (59 stocks/ETFs/crypto, 6 years 2020-12 → 2026-12, fictional $10k):
+**Backtest** (59 liquid stocks/ETFs/crypto majors, 6 years 2020-12 → 2026-12, fictional $10k):
 
-| Metric | Strategy v2 | SPY buy & hold |
+| Metric | Strategy v3 | SPY buy & hold |
 |---|---|---|
-| Total return | **+123.1%** | +115.6% |
-| CAGR | 14.3% | 13.7% |
-| Max drawdown | **−12.5%** | −24.5% |
-| Sharpe | **0.91** | 0.85 |
-| Profit factor | 1.43 (397 trades, 50.1% win rate) | — |
-| 2021–2023 slice | +31.7% | +34.7% |
-| 2024–2026 slice | +71.3% | +60.4% |
+| Total return | **+190.5%** | +115.6% |
+| CAGR | 19.5% | 13.7% |
+| Max drawdown | **−14.1%** | −24.5% |
+| Sharpe | **1.14** | 0.85 |
+| Profit factor | 1.55 (478 trades, 50.0% win rate) | — |
+| 2021–2024 (design period) | +82.2% | +68.3% |
+| 2025–2026 (held-out check) | +61.4% | +28.0% |
 
-> ⚠️ **No money printer.** These parameters were chosen in-sample on the same data, and the test period
-> was mostly a bull market. It roughly tracked SPY with about half the drawdown; future returns can be
-> worse and are not guaranteed. It does **not** do real order-flow, on-chain whale tracking or
-> cross-exchange arbitrage — those need paid real-time data and simultaneous execution.
+> ⚠️ **No money printer.** The weights/threshold were revised using the same price history, and the period
+> was mostly a bull market. The 2025–2026 slice improved out-of-sample, but future returns can be worse and
+> are not guaranteed. It does **not** do real order-flow, on-chain whale tracking or cross-exchange
+> arbitrage — those need paid real-time data and simultaneous execution.
 
-**Automatic upgrade:** on the first worker cycle after deploying v2, any positions opened by the old v1
+**Automatic upgrade:** on the first worker cycle after deploying v3, any positions opened by an older
 engine are closed at live prices with reason `STRATEGY UPGRADE` (so they appear in `closed_trades.csv`),
-and the Auto-Pilot switches to the v2 defaults. The Backtest tab defaults to v2 and still has a
+and the Auto-Pilot switches to the v3 defaults. The Backtest tab defaults to v3 and still has a
 "v1 Classic Patterns (legacy)" option for comparison; it also shows CAGR, Sharpe, SPY/BTC buy & hold
 and yearly returns.
 

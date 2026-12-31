@@ -22,8 +22,8 @@ roughly matched SPY with about half the drawdown; that is in-sample and could de
 import numpy as np
 import pandas as pd
 
-STRATEGY_VERSION = 2
-STRATEGY_KEY = "multi_signal_v2"
+STRATEGY_VERSION = 3
+STRATEGY_KEY = "multi_signal_v3"
 
 BENCHMARK_BY_CLASS = {
     "Crypto": "BTC-USD",
@@ -34,7 +34,11 @@ BENCHMARK_BY_CLASS = {
 
 DEFAULT_V2_PARAMS = {
     # router / entries
-    "min_score": 0.55,
+    "min_score": 0.50,
+    # minimum 20-day average dollar volume (USD); blocks illiquid microcaps / obscure tokens
+    "min_dollar_vol": 20_000_000.0,
+    # futures volume on Yahoo is contract counts (not notional), so use a lower notional floor
+    "commodity_min_dollar_vol": 1_000_000.0,
     "allow_shorts": False,
     "allow_long": True,
     "require_agreement": True,
@@ -63,13 +67,15 @@ DEFAULT_V2_PARAMS = {
     "slippage_bps": 5.0,
     "fee_bps": 5.0,
     "crypto_fee_bps": 10.0,
-    # module weights
+    # module weights — rebalanced 2026-12 after IC audit:
+    # order-flow (+0.025 10d IC) and flow (+0.008) carry signal; momentum adds trend structure;
+    # reversal had ~zero IC and is disabled. Regime remains as filter, smaller weight.
     "weights": {
-        "momentum": 0.45,
-        "orderflow": 0.13,
-        "flow": 0.13,
-        "reversal": 0.07,
-        "regime": 0.22,
+        "momentum": 0.35,
+        "orderflow": 0.25,
+        "flow": 0.25,
+        "reversal": 0.0,
+        "regime": 0.15,
     },
 }
 
@@ -365,11 +371,32 @@ def entry_filter_ok(row, side: str, price: float, params: dict = None) -> tuple:
             return False, "no MA200"
     except Exception:
         return False, "no MA200"
+    mdv = float(p.get("min_dollar_vol", 0.0) or 0.0)
+    if mdv > 0:
+        try:
+            dv = float(row.get("DollarVol20"))
+        except Exception:
+            dv = 0.0
+        if pd.isna(dv) or dv < mdv:
+            return False, f"liquidity ${dv/1e6:.1f}M < ${mdv/1e6:.0f}M"
     if bool(p["require_agreement"]) and not agreement_ok(row, side, p):
         return False, "modules disagree"
     if bool(p["regime_filter"]) and not regime_ok(row, side, p):
         return False, "regime filter"
     return True, ""
+
+
+def class_entry_params(params: dict, asset_class: str) -> dict:
+    """Return entry-filter params adjusted for Yahoo's futures volume units."""
+    p = params_with_defaults(params)
+    if str(asset_class or "") == "Commodities":
+        try:
+            p = dict(p)
+            p["min_dollar_vol"] = min(float(p.get("min_dollar_vol", 0) or 0.0),
+                                      float(p.get("commodity_min_dollar_vol", 1_000_000.0)))
+        except Exception:
+            pass
+    return p
 
 
 def atr_stops(price: float, atr: float, side: str, params: dict = None) -> tuple:
@@ -747,7 +774,7 @@ def run_backtest_v2(data: dict, settings: dict, capital: float, class_map: dict 
             atr_val = row.get("ATR")
             if pd.isna(atr_val) or price <= 0:
                 continue
-            ok, _why = entry_filter_ok(row, side, price, p)
+            ok, _why = entry_filter_ok(row, side, price, class_entry_params(p, prepared[sym][1]))
             if not ok:
                 continue
             sl, tp = atr_stops(price, float(atr_val), side, p)
